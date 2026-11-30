@@ -1,0 +1,23 @@
+# Contracts changelog
+
+แก้ contract เมื่อไหร่ → ขยับ `CONTRACT_VERSION` ใน `schemas.py` + เพิ่มรายการที่นี่ + แจ้ง repo ที่ได้รับผลกระทบ
+(MAJOR = ลบหรือเปลี่ยนชื่อ/type คอลัมน์, MINOR = เพิ่มคอลัมน์หรือตาราง, PATCH = แก้เอกสาร)
+
+## 0.2.0 · 2026-11-30
+
+- `mart_camera_hourly`: เพิ่มคอลัมน์ `rain_station_mm` (ฝนจากสถานี PCD ที่ใกล้ที่สุด) ใครมีสำเนา `schemas.py` ต้องเอาฉบับใหม่ เพราะ schema เป็น strict
+- `mart_camera_hourly.pm25` และ `mart_district_daily.pm25` มีค่าจริงแล้ว (PCD) ชื่อและ type เดิม ยังเป็น null ได้
+- เพิ่มตาราง `gold/mart_traffic_validation` (สัดส่วนรถจากการนับของ กทม. เทียบกับโมเดล)
+- `aqi` ยังเป็น null ทั้งหมด · `dim_camera`, `fact_image`, `fact_detection` ไม่เปลี่ยน
+
+## 0.1.1 · 2026-11-17
+
+- `gold.md`: อธิบายเพิ่มว่ามีแถวเฉพาะชั่วโมงที่มีภาพ, ความหมายของช่วงเวลาฝน และ `pm25` ยังเป็น null (ไม่มีการเปลี่ยน schema)
+- gold ชุดแรกสร้างจากข้อมูลปลอม (`fake-0.1`)
+
+## 0.1.0 · 2026-11-17
+
+- ฉบับแรก ใช้โฟลเดอร์แชร์บน Google Drive ของ Pond แทน Postgres `warehouse`
+- `silver/dim_camera`, `silver/fact_image`: ตรงกับ silver ที่รันกับภาพจริงแล้ว
+- `detection/fact_detection`: key คือ (`image_id`, `model_version`) ต้องครอบคลุมทุกภาพที่ `is_valid` และ `mean_conf` เป็น null ได้
+- `gold/*`: ยังเป็น**ฉบับร่าง** (`dim_camera`, `mart_camera_hourly`, `mart_district_daily`, `mart_incident`)

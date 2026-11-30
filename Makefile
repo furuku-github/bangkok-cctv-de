@@ -1,0 +1,66 @@
+PY ?= .venv/bin/python
+# Local only by default. Set to a Tailscale IP only for a demo; never 0.0.0.0 on a public network.
+DAGSTER_HOST ?= 127.0.0.1
+export PYTHONPATH := $(CURDIR)
+# DAGSTER_HOME must be absolute, so it is set here rather than in .env
+export DAGSTER_HOME := $(CURDIR)/.dagster_home
+
+.PHONY: venv test dev up down logs pipeline pipeline-local docker-test lock ingest fake_detection gold publish dim_camera fact_image scrape silver clean-silver
+
+venv:
+	python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+test:
+	$(PY) -m pytest -q
+
+dev:            ## Dagster UI on :8000 (local only, never public)
+	mkdir -p .dagster_home && set -a && . ./.env && set +a && \
+	.venv/bin/dagster dev -m defs.definitions -h $(DAGSTER_HOST) -p 8000
+
+up:             ## Docker Compose: code + webserver + daemon, UI on http://127.0.0.1:8000
+	docker compose up -d --build
+
+down:
+	docker compose down
+
+logs:
+	docker compose logs -f --tail=100
+
+pipeline:       ## run everything in order inside the running Docker stack (make up first)
+	docker compose exec -T code sh scripts/run_pipeline.sh
+
+pipeline-local: ## same, without Docker (uses .venv and .dagster_home)
+	set -a && . ./.env && set +a && PATH=$(CURDIR)/.venv/bin:$$PATH sh scripts/run_pipeline.sh
+
+docker-test:    ## run the test suite inside the image
+	docker compose run --rm --no-deps code python -m pytest -q -p no:cacheprovider
+
+lock:           ## refresh requirements.lock (pins used by the Docker image) from the dev venv
+	.venv/bin/pip freeze --exclude-editable > requirements.lock
+
+ingest:         ## course Drive folder -> data/raw/course + data/raw/images + reference csv
+	set -a && . ./.env && set +a && $(PY) -m scrapers.course_dataset
+
+dim_camera: ingest
+	set -a && . ./.env && set +a && $(PY) -m src.dim_camera
+
+fact_image: dim_camera
+	set -a && . ./.env && set +a && $(PY) -m src.image_metadata
+
+scrape: dim_camera
+	set -a && . ./.env && set +a && $(PY) -m scrapers.open_meteo && $(PY) -m scrapers.bot_holiday && $(PY) -m scrapers.longdo && $(PY) -m scrapers.pcd_air && $(PY) -m scrapers.bma_traffic
+
+silver: fact_image scrape
+	set -a && . ./.env && set +a && $(PY) -m src.weather && $(PY) -m src.holiday && $(PY) -m src.incident && $(PY) -m src.air && $(PY) -m src.traffic
+
+fake_detection: fact_image
+	set -a && . ./.env && set +a && $(PY) -m src.fake_detection
+
+gold: fake_detection  ## gold marts from silver (fake detections unless the real ones are passed in Dagster)
+	set -a && . ./.env && set +a && $(PY) -m src.gold
+
+publish: fact_image  ## validate against contracts/ and copy silver + docs to $$SHARE_DIR (Pond's Drive)
+	set -a && . ./.env && set +a && $(PY) -m src.share
+
+clean-silver:   ## bronze (data/raw) is never touched
+	rm -rf data/silver data/gold

@@ -1,0 +1,37 @@
+"""Dagster entry point:  dagster dev -m defs.definitions   (or docker compose up)
+
+Jobs
+- full_pipeline   everything except the per-day open_meteo_raw partitions: course download -> silver ->
+                  scrapers (BOT, Longdo) -> gold -> publish. Dagster cannot mix partitioned and
+                  unpartitioned assets in one job, so on a fresh machine run `open_meteo_raw` for every
+                  day first (UI: asset -> Materialize -> all partitions; CLI: `make pipeline` does it all).
+- core_silver     course download -> dim_camera -> fact_image
+- gold_and_share  gold marts from current silver + publish silver/gold to the share
+- open_meteo_days one run per day partition of open_meteo_raw (launch as a backfill)
+No schedules: the data window is fixed (25-31 Aug 2026), so re-running on a timer adds nothing.
+"""
+import dagster as dg
+
+from defs.assets import ASSETS, EXTERNAL
+from defs.checks import CHECKS
+
+core_job = dg.define_asset_job(
+    "core_silver",
+    selection=dg.AssetSelection.assets("course_drive_raw", "cctv_info", "cctv_images", "dim_camera", "fact_image"),
+)
+
+gold_share_job = dg.define_asset_job(
+    "gold_and_share",
+    selection=dg.AssetSelection.assets("fact_detection_fake", "publish_share_silver", "publish_share_gold")
+    | dg.AssetSelection.groups("gold"),
+)
+
+full_job = dg.define_asset_job(
+    "full_pipeline",
+    selection=dg.AssetSelection.all() - dg.AssetSelection.assets("open_meteo_raw"),
+)
+
+open_meteo_job = dg.define_asset_job("open_meteo_days", selection=dg.AssetSelection.assets("open_meteo_raw"))
+
+defs = dg.Definitions(assets=[*EXTERNAL, *ASSETS], asset_checks=CHECKS,
+                      jobs=[full_job, core_job, gold_share_job, open_meteo_job])

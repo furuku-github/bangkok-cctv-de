@@ -1,0 +1,24 @@
+# Dagster instance for Docker Compose: SQLite storage on the shared dagster_home volume (no Postgres),
+# queued runs picked up by the daemon. All three containers mount the same DAGSTER_HOME.
+storage:
+  sqlite:
+    base_dir: /opt/dagster/dagster_home/storage
+
+run_coordinator:
+  module: dagster.core.run_coordinator
+  class: QueuedRunCoordinator
+  config:
+    max_concurrent_runs: 1   # SQLite + one laptop: run one job at a time
+
+run_launcher:
+  module: dagster.core.launcher
+  class: DefaultRunLauncher
+
+compute_logs:
+  module: dagster.core.storage.local_compute_log_manager
+  class: LocalComputeLogManager
+  config:
+    base_dir: /opt/dagster/dagster_home/compute_logs
+
+telemetry:
+  enabled: false

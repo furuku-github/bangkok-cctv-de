@@ -1,0 +1,52 @@
+# Bangkok CCTV · DE pipeline.   docker compose up -d --build   ->  http://127.0.0.1:8000
+# Dagster UI has no auth: published on 127.0.0.1 only. Never change it to 0.0.0.0.
+name: cctv-de
+
+x-app: &app
+  image: cctv-de:latest        # built once by the `code` service, reused by the others
+  pull_policy: never
+  env_file:
+    - path: .env
+      required: false          # fresh clone without .env still runs (local-only share, no Drive sync)
+  environment:
+    DATA_DIR: data             # relative to /opt/dagster/app (the bind mount below)
+  volumes:
+    - ./data:/opt/dagster/app/data
+    - ./secrets:/opt/dagster/app/secrets:ro
+    - dagster_home:/opt/dagster/dagster_home/storage
+    - dagster_logs:/opt/dagster/dagster_home/compute_logs
+  restart: unless-stopped
+
+services:
+  code:
+    <<: *app
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    command: ["dagster", "code-server", "start", "-h", "0.0.0.0", "-p", "4000", "-m", "defs.definitions"]
+    healthcheck:
+      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  webserver:
+    <<: *app
+    command: ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-w", "workspace.yaml"]
+    ports:
+      - "127.0.0.1:8000:3000"
+    depends_on:
+      code:
+        condition: service_healthy
+
+  daemon:
+    <<: *app
+    command: ["dagster-daemon", "run", "-w", "workspace.yaml"]
+    depends_on:
+      code:
+        condition: service_healthy
+
+volumes:
+  dagster_home:
+  dagster_logs:

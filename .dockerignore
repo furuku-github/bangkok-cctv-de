@@ -1,0 +1,12 @@
+data/
+data.zip
+secrets/
+.env
+.venv/
+.dagster_home/
+.pytest_cache/
+**/__pycache__/
+*.parquet
+*.tmp
+.DS_Store
+.git/

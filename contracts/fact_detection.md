@@ -1,0 +1,71 @@
+# Contract: `fact_image` → model → `fact_detection` (สำหรับเพื่อน DS)
+
+Contract version 0.2.0 · schema ที่ใช้ตรวจจริงอยู่ใน `schemas.py` (`fact_image`, `fact_detection`)
+
+## Input: `silver/fact_image.parquet` (อ่านอย่างเดียว)
+
+1 แถวต่อ 1 ไฟล์ภาพ มี 61,319 แถว ครอบคลุม 25–31 ส.ค. 2026 ช่วง 06:00–21:01 น.
+
+| column | type | null | ความหมาย |
+|---|---|---|---|
+| `image_id` | str | เฉพาะชื่อไฟล์ที่ parse ไม่ได้ | `{camera_id}_{YYYYmmddHHMMSS}` **key หลัก** |
+| `camera_id` | int | ✓ | FK → `dim_camera` |
+| `captured_at` | timestamp (Asia/Bangkok) | ✓ | เวลาจากชื่อไฟล์ |
+| `capture_date` | date | ✓ | |
+| `capture_hour` | timestamp (Asia/Bangkok) | ✓ | `captured_at` ปัดลงเป็นชั่วโมง |
+| `is_night_clock` | bool | ✓ | 19:00–05:59 |
+| `gap_min` | float | ✓ | ห่างจากภาพก่อนหน้าของกล้องเดียวกันกี่นาที |
+| `is_valid` | bool | | **ใช้เฉพาะแถวที่เป็น `True`** |
+| `reject_reason` | str | ✓ | `unparseable_name` / `unknown_camera` / `corrupt` / `blank` / `too_small` / `duplicate` |
+| `brightness`, `contrast` | float | ✓ | ค่าเฉลี่ยและ std ของ grayscale (0–255) |
+| `width`, `height` | int | ✓ | pixel |
+| `file_bytes` | int | | |
+| `dhash` | str | ✓ | perceptual hash 64 bit (hex) |
+| `file_name` | str | | ชื่อไฟล์ (NFC) |
+| `path` | str | | `<camera_id>/<file_name>` ใน `cctv_images/` ที่แตกจาก zip |
+
+ชื่อไฟล์เป็นภาษาไทย ถ้าเปิดไฟล์ไม่เจอให้ normalize เป็น NFC ก่อน (`unicodedata.normalize("NFC", p)`) เพราะ macOS เก็บชื่อแบบ NFD
+
+ใช้ `silver/dim_camera.parquet` ประกอบได้ เช่น `site_id` ใช้แบ่ง split (กล้องที่ห่างกัน ≤50 ม. มี site เดียวกัน) และ `khet_th` สำหรับเขต
+
+## Output: `detection/fact_detection.parquet` (เพื่อน DS เขียน)
+
+1 แถวต่อ (`image_id`, `model_version`)
+
+| column | type | null | กติกา |
+|---|---|---|---|
+| `image_id` | str | | ต้องมีอยู่ใน `fact_image` |
+| `n_car` | int | | ≥ 0 |
+| `n_motorcycle` | int | | ≥ 0 |
+| `n_bus` | int | | ≥ 0 |
+| `n_truck` | int | | ≥ 0 |
+| `mean_conf` | float | ✓ | 0–1 ค่าเฉลี่ย confidence ของ box ที่นับ เป็น null ถ้าไม่เจอรถเลย |
+| `model_version` | str | | เช่น `yolov8n-ft-2026-11-25` ห้ามใช้ prefix `fake-` (DE ใช้ไว้กับข้อมูลปลอม) |
+
+- **ต้องครอบคลุมทุกภาพที่ `is_valid = True`** ส่วนภาพที่ invalid จะใส่หรือไม่ใส่ก็ได้ แต่ DE จะตัดทิ้ง
+- คอลัมน์อื่นที่ใส่เพิ่ม (เช่น latency) ไม่ผิดกติกา แต่ฝั่ง DE จะไม่อ่าน ถ้าอยากให้ใช้ต้องขอเพิ่มใน contract
+- ถ้ามีหลายโมเดลให้รวมไว้ในไฟล์เดียวกัน แยกกันด้วย `model_version` แล้วบอก Pond ว่าจะใช้ version ไหนใน gold
+- เขียนทับทั้งไฟล์ได้ทุกครั้ง แต่ต้องเขียนเป็น `.tmp` ก่อนแล้วค่อย rename:
+
+```python
+import os, pandas as pd
+out = f"{ROOT}/detection/fact_detection.parquet"
+df.to_parquet(out + ".tmp", index=False)
+os.replace(out + ".tmp", out)
+```
+
+ก่อนส่ง validate ได้ด้วยสำเนา `contracts/schemas.py` (ต้องติดตั้ง `pandera>=0.20`):
+
+```python
+import sys; sys.path.insert(0, f"{ROOT}/contracts")
+from schemas import validate
+validate("fact_detection", df)   # ถ้าผิดจะ raise และบอกทุกจุดที่ผิด
+```
+
+## คำแนะนำ (ไม่บังคับ)
+
+- **แบ่ง train/val/test ตาม `site_id` หรือตามวัน** ห้ามสุ่มรายภาพ เพราะภาพจากกล้องเดียวกันที่ห่างกัน 10 นาทีหน้าตาแทบเหมือนกัน ถ้าสุ่มรายภาพผล test จะสูงเกินจริง
+- ตามกฎวิชา **ห้ามใช้โมเดลจาก take-home midterm** ต้อง train ใหม่
+- ภาพกลางคืน (`is_night_clock`) มีค่า brightness เฉลี่ยต่ำกว่ากลางวันประมาณ 20 ควรรายงานผลแยกกลางวันและกลางคืน
+
+ระหว่างที่โมเดลยังไม่เสร็จ DE ใช้ข้อมูลปลอม (`model_version = "fake-0.1"`) ที่มี schema เดียวกันไปสร้าง gold ก่อน
