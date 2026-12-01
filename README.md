@@ -156,8 +156,10 @@ Run everything in order with `make pipeline`, or from the UI (**Jobs**):
 | `full_pipeline` | everything else: BOT + Longdo + PCD + BMA scrapers, silver, gold, publish, all checks |
 | `gold_and_share` | gold + publish only, from the current silver (e.g. after the model repo delivers) |
 
-Dagster cannot put partitioned and unpartitioned assets in one job, which is why `open_meteo_raw` has its own
-job. There are no schedules: the data window is fixed (25-31 Aug 2026), so re-running on a timer adds nothing.
+`open_meteo_raw` has its own job because it is partitioned by day: each run needs a date and fetches one day,
+while the other assets have no date and run once for the whole dataset. Running them together would repeat the
+image checks for every day. It also needs `dim_camera` (camera coordinates), so it runs after `core_silver`.
+There are no schedules: the data window is fixed (25-31 Aug 2026), so re-running on a timer adds nothing.
 
 Three containers share one image: `code` (gRPC code location, where runs execute), `webserver`, `daemon`.
 `./data` and `./secrets` (read-only) are bind-mounted; Dagster run history lives in the `dagster_home` volume
