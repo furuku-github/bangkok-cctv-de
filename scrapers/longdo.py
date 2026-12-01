@@ -60,11 +60,12 @@ def scrape(since: date, until: date, fetched: date | None = None, root: Path | N
     n, written = client.first_page(hi), []
     for _ in range(max_pages):
         payload = client.page(n)
-        oldest, _ = client.span(payload)
+        _, newest = client.span(payload)
         path = out_dir / f"page_{n:04d}.json"
         write_json_once(path, payload)
         written.append(path)
-        if oldest is None or oldest < lo:
+        # Judge by the newest item: one old pinned item must not end the walk while the page is still in the window.
+        if newest is None or newest < lo:
             break
         n += 1
     return written

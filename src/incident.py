@@ -80,7 +80,7 @@ def _to_bkk_time(s: pd.Series) -> pd.Series:
 def build_incident(items: list[dict], bkk_polygon, since: date, until: date) -> pd.DataFrame:
     if not items:
         return pd.DataFrame(columns=COLUMNS)
-    df = pd.DataFrame(items)
+    df = pd.DataFrame(items).rename(columns={"createtime": "create_time"})   # Longdo's name for it
     for c in ("title_en", "create_time", "severity", "stop_time"):
         if c not in df:
             df[c] = None

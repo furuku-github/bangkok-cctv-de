@@ -20,6 +20,7 @@ from src.dim_camera import build_dim_camera, clean_en, split_location_code
 from src.geo import cluster_within, pairwise_dist_m
 from src.holiday import build_holiday
 from src.image_metadata import build_fact_image, list_images, make_image_id, parse_filename
+from scrapers.longdo import LongdoClient, scrape as longdo_scrape
 from src.incident import build_incident, classify, iter_items
 from src.io import latest_partition, write_once
 from src.weather import build_weather_hourly
@@ -207,6 +208,50 @@ def test_build_incident():
     df = build_incident(iter_items(payload), box(100.4, 13.6, 100.6, 13.7), date(2026, 8, 24), date(2026, 9, 1))
     assert df.eid.tolist() == [1]
     assert df.category.iloc[0] == "accident" and str(df.start_time.dt.tz) == config.TZ
+
+
+def test_incident_create_time_comes_from_createtime():
+    item = {"eid": "1", "title": "อุบัติเหตุ A", "start_time": "2026-08-25 10:00:00", "latitude": "13.65",
+            "longitude": "100.45", "createtime": "2026-08-25 10:02:03"}
+    blank = {**item, "eid": "2", "createtime": ""}
+    df = build_incident([item, blank], box(100.4, 13.6, 100.6, 13.7), date(2026, 8, 24), date(2026, 9, 1))
+    t = df.set_index("eid").create_time
+    assert t[1] == pd.Timestamp("2026-08-25 10:02:03", tz=config.TZ) and pd.isna(t[2])
+    assert list(df.columns) == ["eid", "title", "title_en", "category", "severity", "lat", "lon", "start_time",
+                                "stop_time", "create_time", "source"]
+
+
+class _LongdoPages(LongdoClient):
+    def __init__(self, pages):
+        self.pages, self.asked = pages, []
+
+    def page(self, n):
+        self.asked.append(n)
+        return {"item": [{"eid": f"{n}-{i}", "start_time": t} for i, t in enumerate(self.pages.get(n, []))]}
+
+    def first_page(self, until, lo=1, hi=8000):
+        return 1
+
+
+def _longdo_scrape(tmp_path, pages):
+    client = _LongdoPages(pages)
+    paths = longdo_scrape(date(2026, 8, 24), date(2026, 9, 1), fetched=date(2026, 12, 2), root=tmp_path, client=client)
+    return [p.name for p in paths], client.asked
+
+
+def test_longdo_old_item_inside_window_does_not_stop_early(tmp_path):
+    pages = {1: ["2026-09-01 10:00:00", "2025-01-17 00:00:00"],      # old pinned item among current ones
+             2: ["2026-08-28 10:00:00"],
+             3: ["2026-08-24 01:00:00", "2026-08-23 23:00:00"],      # straddles the start of the window
+             4: ["2026-08-23 20:00:00"], 5: ["2026-08-22 20:00:00"]}
+    names, asked = _longdo_scrape(tmp_path, pages)
+    assert names == ["page_0001.json", "page_0002.json", "page_0003.json", "page_0004.json"]
+    assert asked == [1, 2, 3, 4]                                      # stops at the first page wholly before it
+
+
+def test_longdo_stops_after_last_page(tmp_path):
+    names, _ = _longdo_scrape(tmp_path, {1: ["2026-09-01 10:00:00"], 2: ["2026-08-28 10:00:00"]})
+    assert names[-1] == "page_0003.json"                              # empty page = end of the list
 
 
 # ---------------------------------------------------------------- course dataset (Google Drive)
