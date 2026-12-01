@@ -7,7 +7,7 @@ import pandas as pd
 
 from contracts.schemas import validate
 from scrapers import bma_traffic, pcd_air
-from src import air, config, gdrive, share
+from src import air, config, detection, gdrive, share
 from src.image_metadata import IMAGE_EXTS, REJECT_REASONS
 from src.incident import CATEGORY_RULES
 
@@ -263,18 +263,32 @@ def publish_share_silver_roundtrip() -> dg.AssetCheckResult:
     return _result(same and docs and drive_ok, **meta)
 
 
-@dg.asset_check(asset="fact_detection")
-def fact_detection_delivered() -> dg.AssetCheckResult:
-    """Model repo output: present, passes the contract, covers every valid image. WARN until delivered."""
-    try:
-        det = share.read_detection()
-    except Exception as e:  # noqa: BLE001 - report contract violations as a failed check
-        return _result(False, error=str(e)[:2000])
+@dg.asset_check(asset="detection_ingest", blocking=True)
+def detection_ingest_complete() -> dg.AssetCheckResult:
+    """Silver fact_detection passes the contract, has no fake or unknown rows and misses at most
+    DETECTION_MAX_MISSING_PCT of the valid images. Nothing delivered yet = passes (see _delivered)."""
+    det = detection.read_silver()
     if det is None:
-        return _result(False, WARN, status="not delivered yet", path=str(share.detection_path()))
-    cov = _detection_coverage(det)
-    return _result(cov["missing_valid"] == 0 and cov["unknown_ids"] == 0, rows=len(det),
-                   model_versions=dg.MetadataValue.json(sorted(det.model_version.unique().tolist())), **cov)
+        return _result(not detection.real_required(), status="not delivered yet")
+    rep = detection.inspect(det, _read("fact_image"), detection.max_missing_pct())
+    return _result(not rep.errors, errors=dg.MetadataValue.json(rep.errors), **rep.metrics)
+
+
+@dg.asset_check(asset="detection_ingest")
+def detection_ingest_delivered() -> dg.AssetCheckResult:
+    """A real delivery is in use (warn while gold still runs on fake detections)."""
+    det = detection.read_silver()
+    return _result(det is not None, WARN, status="real" if det is not None else "not delivered: gold uses fake data")
+
+
+@dg.asset_check(asset="detection_ingest")
+def detection_ingest_plausible() -> dg.AssetCheckResult:
+    """Nothing suspicious in the counts: a class always 0, cameras almost always empty, a few missing images."""
+    det = detection.read_silver()
+    if det is None:
+        return _result(True, WARN, status="not delivered yet")
+    rep = detection.inspect(det, _read("fact_image"), detection.max_missing_pct())
+    return _result(not rep.warnings, WARN, warnings=dg.MetadataValue.json(rep.warnings))
 
 
 # ---------------------------------------------------------------- gold
@@ -290,6 +304,16 @@ def mart_camera_hourly_conserves() -> dg.AssetCheckResult:
     return _result(int(h.n_images_valid.sum()) == n_valid, rows=len(h), valid_images=n_valid,
                    counted=int(h.n_images_valid.sum()), hours_with_incident=int(h.has_incident_500m.sum()),
                    hours_missing_counts=int(h.avg_total_vehicles.isna().sum()))
+
+
+@dg.asset_check(asset="mart_camera_hourly", blocking=True)
+def mart_camera_hourly_has_counts() -> dg.AssetCheckResult:
+    """Hours that have valid images also have vehicle counts (up to DETECTION_MAX_MISSING_PCT may lack them),
+    so detections that join to nothing can never be published."""
+    h = _gold("mart_camera_hourly")
+    need = h[h.n_images_valid > 0]
+    pct = 100 * float(need.avg_total_vehicles.isna().mean()) if len(need) else 100.0
+    return _result(pct <= detection.max_missing_pct(), hours_with_images=len(need), hours_without_counts_pct=pct)
 
 
 @dg.asset_check(asset="mart_district_daily", blocking=True)
@@ -360,5 +384,6 @@ CHECKS = [cctv_info_shape, cctv_images_complete, dim_camera_keys, dim_camera_adm
           holiday_parsed, incident_keys, pcd_air_raw_complete, air_hourly_valid, air_station_enough_pm25,
           camera_air_station_keys, camera_air_station_coverage, bma_traffic_raw_complete, traffic_survey_valid,
           mart_traffic_validation_shares, mart_traffic_validation_matched, fact_detection_fake_contract, publish_share_silver_roundtrip,
-          fact_detection_delivered, mart_camera_hourly_conserves, mart_district_daily_consistent,
+          detection_ingest_complete, detection_ingest_delivered, detection_ingest_plausible,
+          mart_camera_hourly_has_counts, mart_camera_hourly_conserves, mart_district_daily_consistent,
           mart_incident_contract, gold_dim_camera_contract, publish_share_gold_roundtrip]

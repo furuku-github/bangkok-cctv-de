@@ -2,11 +2,12 @@
 
 Jobs
 - full_pipeline   everything except the per-day open_meteo_raw partitions: course download -> silver ->
-                  scrapers (BOT, Longdo) -> gold -> publish. Dagster cannot mix partitioned and
-                  unpartitioned assets in one job, so on a fresh machine run `open_meteo_raw` for every
+                  scrapers (BOT, Longdo) -> gold -> publish. Those runs need a date and fetch
+                  one day each, the other assets run once, so on a fresh machine run `open_meteo_raw` for every
                   day first (UI: asset -> Materialize -> all partitions; CLI: `make pipeline` does it all).
 - core_silver     course download -> dim_camera -> fact_image
-- gold_and_share  gold marts from current silver + publish silver/gold to the share
+- gold_and_share  pull detections, gold marts from current silver, publish silver + gold to the share
+- detection_update the model repo delivered: detection_ingest (gate) -> gold -> publish gold only
 - open_meteo_days one run per day partition of open_meteo_raw (launch as a backfill)
 No schedules: the data window is fixed (25-31 Aug 2026), so re-running on a timer adds nothing.
 """
@@ -22,8 +23,13 @@ core_job = dg.define_asset_job(
 
 gold_share_job = dg.define_asset_job(
     "gold_and_share",
-    selection=dg.AssetSelection.assets("fact_detection_fake", "publish_share_silver", "publish_share_gold")
+    selection=dg.AssetSelection.assets("fact_detection_fake", "detection_ingest", "publish_share_silver", "publish_share_gold")
     | dg.AssetSelection.groups("gold"),
+)
+
+detection_job = dg.define_asset_job(
+    "detection_update",
+    selection=dg.AssetSelection.assets("detection_ingest", "publish_share_gold") | dg.AssetSelection.groups("gold"),
 )
 
 full_job = dg.define_asset_job(
@@ -34,4 +40,4 @@ full_job = dg.define_asset_job(
 open_meteo_job = dg.define_asset_job("open_meteo_days", selection=dg.AssetSelection.assets("open_meteo_raw"))
 
 defs = dg.Definitions(assets=[*EXTERNAL, *ASSETS], asset_checks=CHECKS,
-                      jobs=[full_job, core_job, gold_share_job, open_meteo_job])
+                      jobs=[full_job, core_job, gold_share_job, detection_job, open_meteo_job])

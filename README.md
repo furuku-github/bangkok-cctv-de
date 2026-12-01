@@ -76,10 +76,12 @@ flowchart LR
     dim_camera --> publish_share_silver:::share
     fact_image --> publish_share_silver
     publish_share_silver --> fact_detection:::ext
+    fact_detection --> detection_ingest:::silver
+    fact_image --> detection_ingest
 
     dim_camera --> gold_marts
     fact_image --> gold_marts
-    fact_detection --> gold_marts
+    detection_ingest --> gold_marts
     fact_detection_fake --> gold_marts
     weather_hourly --> gold_marts
     incident --> gold_marts
@@ -138,6 +140,7 @@ Dagster UI: <http://127.0.0.1:8000> (local only, Dagster has no auth). Results: 
 |---|---|---|
 | Start (build if needed) | `docker compose up -d --build` | `make up` |
 | Run everything | `docker compose exec -T code sh scripts/run_pipeline.sh` | `make pipeline` |
+| New detections delivered | `docker compose exec -T code dagster job execute -m defs.definitions -j detection_update` | `make detection` |
 | Rebuild gold and publish only | `docker compose exec -T code dagster job execute -m defs.definitions -j gold_and_share` | |
 | Status | `docker compose ps` | |
 | Logs | `docker compose logs -f --tail=100` | `make logs` |
@@ -154,7 +157,8 @@ Run everything in order with `make pipeline`, or from the UI (**Jobs**):
 | `core_silver` | course Drive download, image extraction, `dim_camera`, `fact_image` |
 | `open_meteo_days` | `open_meteo_raw`, one run per day (launch as a backfill over all partitions) |
 | `full_pipeline` | everything else: BOT + Longdo + PCD + BMA scrapers, silver, gold, publish, all checks |
-| `gold_and_share` | gold + publish only, from the current silver (e.g. after the model repo delivers) |
+| `detection_update` | the model repo delivered: `detection_ingest` (checks the file), gold, publish gold |
+| `gold_and_share` | detections, gold and publish (silver + gold) from the current silver, no scraping |
 
 `open_meteo_raw` has its own job because it is partitioned by day: each run needs a date and fetches one day,
 while the other assets have no date and run once for the whole dataset. Running them together would repeat the
@@ -183,7 +187,7 @@ Without Dagster, every step runs as a plain module: `make silver`, `make gold`, 
 
 | Path | What |
 |---|---|
-| `src/` | pure functions, one module per silver table (`dim_camera`, `image_metadata` -> `fact_image`, `weather`, `holiday`, `incident`, `air`, `traffic`) |
+| `src/` | pure functions, one module per silver table (`dim_camera`, `image_metadata` -> `fact_image`, `weather`, `holiday`, `incident`, `air`, `traffic`, `detection`) |
 | `scrapers/` | one file per source: fetch -> write-once bronze (`course_dataset`, `open_meteo`, `bot_holiday`, `longdo`, `pcd_air`, `bma_traffic`) |
 | `defs/` | Dagster assets (thin wrappers), asset checks, `definitions.py` |
 | `contracts/` | shared table contracts (pandera `schemas.py` + docs for the model and frontend repos) |
@@ -204,8 +208,11 @@ against `contracts/schemas.py`, writes them plus the contract docs to `$SHARE_DI
 when `GDRIVE_SA_KEY` and `SHARE_DRIVE_FOLDER_ID` are set, pushes each file to the same path in Pond's Drive
 folder through a service account, then checks md5 on Drive. A service account cannot create files in a
 personal Drive, so each path needs a placeholder uploaded once by hand (`python -m src.gdrive status` lists
-missing ones). The model repo writes `detection/fact_detection.parquet` there; `fact_detection_delivered`
-pulls and validates it. Until then `fact_detection_fake` provides contract-shaped fake counts.
+missing ones). The model repo writes `detection/fact_detection.parquet` there. `detection_ingest`
+pulls it, keeps a bronze copy, converts image file names to `image_id`, and writes silver `fact_detection` only if
+the file passes the contract, has no unknown ids or `fake-` versions, and lacks at most `DETECTION_MAX_MISSING_PCT`
+(0.5 %) of the valid images. A rejected file stops the run before gold, so nothing is published. Until the first
+delivery `fact_detection_fake` provides contract-shaped fake counts; `REQUIRE_REAL_DETECTION=1` forbids that.
 See `contracts/README.md`.
 
 ## AI assistance

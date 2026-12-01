@@ -113,13 +113,19 @@ def detection_path(root: Path | None = None) -> Path:
     return (root or config.share_dir()) / DETECTION_FILE
 
 
-def read_detection(root: Path | None = None) -> pd.DataFrame | None:
-    """The model repo's fact_detection (pulled from Drive when configured), contract-checked;
-    None if not delivered yet."""
+def fetch_detection(root: Path | None = None) -> Path | None:
+    """Local path of the delivered file (pulled from Drive when configured); None if not delivered yet."""
     path = detection_path(root)
     if gdrive.enabled() and not gdrive.fetch(DETECTION_FILE, path):
         return None
-    return validate("fact_detection", pd.read_parquet(path)) if path.exists() else None
+    return path if path.exists() else None
+
+
+def read_detection(root: Path | None = None) -> pd.DataFrame | None:
+    """The model repo's fact_detection (pulled from Drive when configured), contract-checked;
+    None if not delivered yet."""
+    path = fetch_detection(root)
+    return validate("fact_detection", pd.read_parquet(path)) if path else None
 
 
 if __name__ == "__main__":

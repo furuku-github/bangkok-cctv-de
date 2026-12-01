@@ -2,7 +2,7 @@
 
     python -m src.gold
 
-Inputs: dim_camera, fact_image, a fact_detection (real from the model repo, else fact_detection_fake),
+Inputs: dim_camera, fact_image, fact_detection (silver, written by src/detection.py; else fact_detection_fake),
 weather_hourly, incident, holiday, air_hourly, camera_air_station, traffic_survey.  Join keys: camera_id + capture_hour (hour buckets, Asia/Bangkok).
 
 Rules
@@ -319,7 +319,8 @@ def run(detection: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
          for n in ["dim_camera", "fact_image", "weather_hourly", "incident", "holiday", "air_hourly",
                    "camera_air_station", "traffic_survey"]}
     if detection is None:
-        detection = pd.read_parquet(config.silver_path("fact_detection_fake"))
+        name = "fact_detection" if config.silver_path("fact_detection").exists() else "fact_detection_fake"
+        detection = pd.read_parquet(config.silver_path(name))
     marts = build_all(s["dim_camera"], s["fact_image"], detection, s["weather_hourly"], s["incident"],
                       s["holiday"], s["air_hourly"], s["camera_air_station"], s["traffic_survey"])
     for name, df in marts.items():

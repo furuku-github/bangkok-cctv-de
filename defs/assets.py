@@ -11,7 +11,7 @@ from scrapers import course_dataset
 from scrapers import longdo as longdo_scraper
 from scrapers import open_meteo as open_meteo_scraper
 from scrapers import pcd_air as pcd_scraper
-from src import air, config, dim_camera as dim_camera_mod, holiday as holiday_mod
+from src import air, config, detection, dim_camera as dim_camera_mod, holiday as holiday_mod
 from src import fake_detection, gold, image_metadata, incident as incident_mod, share, traffic, weather
 
 # ---------------------------------------------------------------- external (given, read-only) inputs
@@ -95,20 +95,34 @@ def publish_share_silver() -> dg.MaterializeResult:
         **{name: dg.MetadataValue.path(str(p)) for name, p in paths.items()}})
 
 
+@dg.asset(group_name="silver", deps=["fact_image", fact_detection], kinds={"gdrive", "parquet"},
+          description="Pull the model repo's fact_detection, keep a bronze copy, convert file names to image_id and "
+                      "write silver fact_detection only if every valid image is covered (DETECTION_MAX_MISSING_PCT)")
+def detection_ingest(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    report = detection.run()
+    if report is None:
+        context.log.warning("no delivery yet: gold will use fact_detection_fake")
+        return dg.MaterializeResult(metadata={"delivered": False})
+    for w in report.warnings:
+        context.log.warning(w)
+    return dg.MaterializeResult(metadata={"delivered": True, **report.metrics,
+                                          "warnings": dg.MetadataValue.json(report.warnings)})
+
+
 # ---------------------------------------------------------------- gold
 GOLD_SPECS = [dg.AssetSpec(f"gold_{name}" if name == "dim_camera" else name, group_name="gold",
                            kinds={"pandas", "parquet"},
-                           deps=["dim_camera", "fact_image", "fact_detection", "fact_detection_fake",
+                           deps=["dim_camera", "fact_image", "detection_ingest", "fact_detection_fake",
                                  "weather_hourly", "incident", "holiday", "air_hourly", "camera_air_station",
                                  "traffic_survey"])
               for name in gold.MARTS]
 
 
 @dg.multi_asset(specs=GOLD_SPECS, can_subset=False,
-                description="Gold marts (contracts/gold.md). Uses the model repo's fact_detection when "
-                            "delivered, otherwise fact_detection_fake")
+                description="Gold marts (contracts/gold.md). Uses silver fact_detection (real) when present, "
+                            "otherwise fact_detection_fake")
 def gold_marts(context: dg.AssetExecutionContext):
-    real = share.read_detection()
+    real = detection.read_silver()
     fake = pd.read_parquet(config.silver_path("fact_detection_fake"))
     det = gold.pick_detection(real, fake, gold.model_version())
     source = str(det.model_version.iloc[0]) if len(det) else "none"
@@ -229,6 +243,7 @@ def traffic_survey() -> dg.MaterializeResult:
 
 
 ASSETS = [course_drive_raw, cctv_info, cctv_images, dim_camera, fact_image, fact_detection_fake, publish_share_silver,
+          detection_ingest,
           open_meteo_raw, bot_holiday_raw, longdo_raw, pcd_air_raw, bma_traffic_raw, weather_hourly, holiday, incident, air_hourly,
           air_station, camera_air_station, traffic_survey, gold_marts,
           publish_share_gold]

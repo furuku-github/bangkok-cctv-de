@@ -674,3 +674,101 @@ def test_published_paths_layers():
     assert published_paths("gold", manifest=False) == [f"gold/{t}.parquet" for t in
                                                        ["dim_camera", "mart_camera_hourly", "mart_district_daily",
                                                         "mart_incident", "mart_traffic_validation"]]
+
+
+# ---------------------------------------------------------------- detection delivery gate
+def _delivery(ids, **kw):
+    return pd.DataFrame({"image_id": list(ids), "n_car": 3, "n_motorcycle": 1, "n_bus": 1, "n_truck": 1,
+                         "mean_conf": 0.6, "model_version": "m1", **kw})
+
+
+def _many_images(n=1000, n_invalid=10):
+    ts = pd.date_range("2026-08-25 06:00", periods=n + n_invalid, freq="1min", tz=config.TZ)
+    return pd.DataFrame({"image_id": [f"26_{t:%Y%m%d%H%M%S}" for t in ts], "camera_id": pd.array([26] * len(ts), "Int64"),
+                         "capture_date": [t.date() for t in ts], "is_valid": [True] * n + [False] * n_invalid,
+                         "file_name": [f"26_แยกกำ_{t:%Y%m%d_%H%M%S}.jpg" for t in ts]})
+
+
+def test_detection_gate_accepts_ids_file_names_and_raw_set():
+    from src.detection import build_fact_detection
+    img = _many_images()
+    det, rep = build_fact_detection(_delivery(img.image_id), img)             # run on all raw images
+    assert rep.metrics["missing_valid"] == 0 and rep.metrics["rows_of_rejected_images"] == 10 and not rep.warnings
+    for form in ("NFC", "NFD"):
+        names = img.file_name.map(lambda s: unicodedata.normalize(form, s))
+        det2, rep2 = build_fact_detection(_delivery(names), img)
+        assert rep2.metrics["converted_ids"] == len(img)
+        pd.testing.assert_frame_equal(det, det2)
+
+
+def test_detection_gate_threshold():
+    from src.detection import DeliveryRejected, build_fact_detection
+    img = _many_images()
+    ok = img[img.is_valid].image_id
+    _, rep = build_fact_detection(_delivery(ok.iloc[5:]), img, 0.5)           # 5 of 1000 = exactly the limit
+    assert rep.metrics["missing_valid"] == 5 and "5 of 1000" in rep.warnings[0]
+    with pytest.raises(DeliveryRejected, match="6 of 1000"):
+        build_fact_detection(_delivery(ok.iloc[6:]), img, 0.5)
+
+
+@pytest.mark.parametrize("change,match", [
+    (lambda d: d.assign(model_version="fake-9"), "fake"),
+    (lambda d: pd.concat([d, _delivery(["99_20260825000000"])]), "not in fact_image"),
+    (lambda d: d.assign(image_id=d.image_id + ".png"), "not in fact_image"),
+    (lambda d: d.drop(columns="n_bus"), "contract"),
+    (lambda d: pd.concat([d, d.head(1)]), "contract"),
+    (lambda d: pd.concat([d, d.assign(model_version="m2")]), "GOLD_MODEL_VERSION"),
+    (lambda d: d.assign(n_car=0, n_motorcycle=0, n_bus=0, n_truck=0, mean_conf=np.nan), "0 vehicles"),
+    (lambda d: d.iloc[:0], "contract|no row"),
+])
+def test_detection_gate_rejects(change, match):
+    from src.detection import DeliveryRejected, build_fact_detection
+    img = _many_images(50, 5)
+    with pytest.raises(DeliveryRejected, match=match):
+        build_fact_detection(change(_delivery(img.image_id)), img)
+
+
+def test_detection_gate_same_image_as_name_and_id_is_rejected():
+    from src.detection import DeliveryRejected, build_fact_detection
+    img = _many_images(50, 0)
+    both = pd.concat([_delivery(img.image_id), _delivery(img.file_name.head(1))], ignore_index=True)
+    with pytest.raises(DeliveryRejected, match="repeat an image_id"):
+        build_fact_detection(both, img)
+
+
+def test_detection_gate_warns_and_selects_version():
+    from src.detection import build_fact_detection
+    img = _many_images(50, 0)
+    d = pd.concat([_delivery(img.image_id, n_bus=0), _delivery(img.image_id, model_version="m2")], ignore_index=True)
+    det, rep = build_fact_detection(d, img, model_version="m1")
+    assert set(det.model_version) == {"m1"} and any("n_bus" in w for w in rep.warnings)
+
+
+def test_detection_run_never_replaces_good_silver(tmp_path, monkeypatch):
+    from src import detection, share
+    for k, v in {"DATA_DIR": str(tmp_path), "SHARE_DIR": "", "SHARE_DRIVE_FOLDER_ID": "", "GOLD_MODEL_VERSION": "",
+                 "REQUIRE_REAL_DETECTION": "", "DETECTION_MAX_MISSING_PCT": ""}.items():
+        monkeypatch.setenv(k, v)
+    img = _many_images(50, 5)
+    silver, src = config.silver_path("fact_detection"), share.detection_path()
+    silver.parent.mkdir(parents=True)
+    src.parent.mkdir(parents=True)
+    img.to_parquet(config.silver_path("fact_image"))
+    assert detection.run() is None and detection.read_silver() is None          # nothing delivered: fake allowed
+    monkeypatch.setenv("REQUIRE_REAL_DETECTION", "1")
+    with pytest.raises(detection.NotDelivered):
+        detection.run()
+    monkeypatch.setenv("REQUIRE_REAL_DETECTION", "")
+
+    _delivery(img.file_name).to_parquet(src)
+    assert detection.run().metrics["converted_ids"] == 55
+    detection.run()
+    assert len(list(detection.bronze_root().rglob("*.parquet"))) == 1            # same content kept once
+    good = silver.read_bytes()
+    _delivery(img.image_id.head(10)).to_parquet(src)                             # bad second delivery
+    with pytest.raises(detection.DeliveryRejected):
+        detection.run()
+    assert silver.read_bytes() == good and len(list(detection.bronze_root().rglob("*.parquet"))) == 2
+    src.unlink()
+    with pytest.raises(detection.NotDelivered):                                  # no silent return to fake data
+        detection.run()

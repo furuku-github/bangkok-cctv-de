@@ -73,10 +73,12 @@ flowchart LR
     dim_camera --> publish_share_silver:::share
     fact_image --> publish_share_silver
     publish_share_silver --> fact_detection:::ext
+    fact_detection --> detection_ingest:::silver
+    fact_image --> detection_ingest
 
     dim_camera --> gold_marts
     fact_image --> gold_marts
-    fact_detection --> gold_marts
+    detection_ingest --> gold_marts
     fact_detection_fake --> gold_marts
     weather_hourly --> gold_marts
     incident --> gold_marts
@@ -101,7 +103,7 @@ flowchart LR
 
 Dashed boxes are external assets: `admin_boundary` (file placed by hand) and `fact_detection`
 (written by the model repo). `gold_marts` is one multi-asset producing the five gold tables; it uses the real
-`fact_detection` when delivered and `fact_detection_fake` otherwise.
+detections once `detection_ingest` accepts a delivery and `fact_detection_fake` otherwise.
 
 ## 3. Gold join (one row of `mart_camera_hourly`)
 

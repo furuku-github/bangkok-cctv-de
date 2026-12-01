@@ -5,7 +5,7 @@ export PYTHONPATH := $(CURDIR)
 # DAGSTER_HOME must be absolute, so it is set here rather than in .env
 export DAGSTER_HOME := $(CURDIR)/.dagster_home
 
-.PHONY: venv test dev up down logs pipeline pipeline-local docker-test lock ingest fake_detection gold publish dim_camera fact_image scrape silver clean-silver
+.PHONY: venv test dev up down logs pipeline detection pipeline-local docker-test lock ingest fake_detection gold publish dim_camera fact_image scrape silver clean-silver
 
 venv:
 	python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -28,6 +28,9 @@ logs:
 
 pipeline:       ## run everything in order inside the running Docker stack (make up first)
 	docker compose exec -T code sh scripts/run_pipeline.sh
+
+detection:      ## the model repo delivered: check it, rebuild gold, publish gold (Docker stack must be up)
+	docker compose exec -T code dagster job execute -m defs.definitions -j detection_update
 
 pipeline-local: ## same, without Docker (uses .venv and .dagster_home)
 	set -a && . ./.env && set +a && PATH=$(CURDIR)/.venv/bin:$$PATH sh scripts/run_pipeline.sh
