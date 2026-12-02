@@ -1,6 +1,6 @@
 # Contract: `fact_image` → model → `fact_detection` (สำหรับเพื่อน DS)
 
-Contract version 0.2.0 · schema ที่ใช้ตรวจจริงอยู่ใน `schemas.py` (`fact_image`, `fact_detection`)
+Contract version 0.3.0 · schema ที่ใช้ตรวจจริงอยู่ใน `schemas.py` (`fact_image`, `fact_detection`)
 
 ## Input: `silver/fact_image.parquet` (อ่านอย่างเดียว)
 

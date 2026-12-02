@@ -3,6 +3,12 @@
 แก้ contract เมื่อไหร่ → ขยับ `CONTRACT_VERSION` ใน `schemas.py` + เพิ่มรายการที่นี่ + แจ้ง repo ที่ได้รับผลกระทบ
 (MAJOR = ลบหรือเปลี่ยนชื่อ/type คอลัมน์, MINOR = เพิ่มคอลัมน์หรือตาราง, PATCH = แก้เอกสาร)
 
+## 0.3.0 · 2026-12-03
+
+- `mart_camera_hourly`: เพิ่ม `sum_car`, `sum_motorcycle`, `sum_bus`, `sum_truck`, `sum_total_vehicles` (int, null ได้) = จำนวนรถรวมทุกภาพที่ใช้ได้ในชั่วโมงนั้น
+  ค่ารวมขึ้นกับจำนวนภาพ (`n_images_valid`) ซึ่งไม่เท่ากันทุกชั่วโมง ใช้เทียบข้ามชั่วโมงหรือกล้องไม่ได้ ให้ใช้ `avg_*`
+- ใครมีสำเนา `schemas.py` ต้องเอาฉบับใหม่ เพราะ schema เป็น strict · คอลัมน์เดิมไม่เปลี่ยน
+
 ## 0.2.0 · 2026-11-30
 
 - `mart_camera_hourly`: เพิ่มคอลัมน์ `rain_station_mm` (ฝนจากสถานี PCD ที่ใกล้ที่สุด) ใครมีสำเนา `schemas.py` ต้องเอาฉบับใหม่ เพราะ schema เป็น strict

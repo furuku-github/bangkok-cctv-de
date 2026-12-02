@@ -632,6 +632,8 @@ def test_gold_camera_hourly():
     assert h.n_images_valid.sum() == 4                          # invalid image not counted
     assert at(1, "08").n_images_valid == 2 and at(1, "08").avg_car == 3.0
     assert at(1, "09").avg_total_vehicles == 2.0
+    assert at(1, "08").sum_car == 6 and at(1, "08").sum_total_vehicles == round(at(1, "08").avg_total_vehicles * 2)
+    assert str(h.sum_total_vehicles.dtype) == "Int64"
     assert at(1, "08").precipitation_mm == 9.0                   # bucket 08 takes label 09 (rain over 08-09)
     assert at(1, "08").has_incident_500m and at(1, "08").incident_categories == "accident"
     assert at(1, "09").has_incident_500m                         # 08:30-09:30 overlaps 09:00
@@ -817,3 +819,13 @@ def test_detection_run_never_replaces_good_silver(tmp_path, monkeypatch):
     src.unlink()
     with pytest.raises(detection.NotDelivered):                                  # no silent return to fake data
         detection.run()
+
+
+def test_gold_sums_match_averages_check():
+    from defs.checks import _sums_match_avgs
+    h = pd.DataFrame({"n_images_valid": [6, 6, 6, 0], "avg_total_vehicles": [19.5, 0.0, 10.0, None],
+                      "sum_total_vehicles": pd.array([117, 0, 50, None], dtype="Int64")})   # 50 = 5 images counted
+    assert _sums_match_avgs(h)
+    assert not _sums_match_avgs(h.assign(sum_total_vehicles=pd.array([118, 0, 50, None], dtype="Int64")))
+    assert not _sums_match_avgs(h.assign(sum_total_vehicles=pd.array([117, 0, 70, None], dtype="Int64")))  # 7 > 6
+    assert not _sums_match_avgs(h.assign(sum_total_vehicles=pd.array([117, 0, 50, 0], dtype="Int64")))     # null lost

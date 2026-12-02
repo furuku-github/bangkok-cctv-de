@@ -82,10 +82,15 @@ def camera_hour_counts(fact_image: pd.DataFrame, detection: pd.DataFrame) -> pd.
     valid["n_total"] = valid[[f"n_{v}" for v in VEHICLES]].sum(axis=1, min_count=4)
     agg = valid.groupby(["camera_id", "capture_hour"]).agg(
         n_images_valid=("image_id", "size"),
-        **{f"avg_{v}": (f"n_{v}", "mean") for v in VEHICLES}, avg_total_vehicles=("n_total", "mean"))
+        **{f"avg_{v}": (f"n_{v}", "mean") for v in VEHICLES}, avg_total_vehicles=("n_total", "mean"),
+        **{f"sum_{v}": (f"n_{v}", lambda s: s.sum(min_count=1)) for v in VEHICLES},
+        sum_total_vehicles=("n_total", lambda s: s.sum(min_count=1)))
     hours = img[["camera_id", "capture_hour"]].drop_duplicates()
     out = hours.merge(agg.reset_index(), on=["camera_id", "capture_hour"], how="left")
     out["n_images_valid"] = out.n_images_valid.fillna(0).astype("int64")
+    # Sums count only images that have detections; null when none has (same rows where avg_* is null).
+    for c in [*(f"sum_{v}" for v in VEHICLES), "sum_total_vehicles"]:
+        out[c] = out[c].astype("Int64")
     return out
 
 

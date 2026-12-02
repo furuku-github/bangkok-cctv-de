@@ -296,12 +296,25 @@ def _gold(name: str) -> pd.DataFrame:
     return pd.read_parquet(config.gold_path(name))
 
 
+def _sums_match_avgs(h: pd.DataFrame) -> bool:
+    """sum = avg x k, where k (images with counts) is a whole number between 1 and n_images_valid."""
+    if not h.sum_total_vehicles.isna().equals(h.avg_total_vehicles.isna()):
+        return False
+    x = h[h.avg_total_vehicles > 0]
+    k = (x.sum_total_vehicles / x.avg_total_vehicles).astype(float)
+    zero = h[h.avg_total_vehicles == 0]
+    return bool(((k - k.round()).abs() < 1e-6).all() and k.between(1, x.n_images_valid).all()
+                and (zero.sum_total_vehicles == 0).all())
+
+
 @dg.asset_check(asset="mart_camera_hourly", blocking=True)
 def mart_camera_hourly_conserves() -> dg.AssetCheckResult:
-    """Contract passes; every valid image of fact_image is counted exactly once."""
+    """Contract passes; every valid image of fact_image is counted exactly once; sums agree with averages."""
     h = validate("mart_camera_hourly", _gold("mart_camera_hourly"))
     n_valid = int(_read("fact_image").is_valid.sum())
-    return _result(int(h.n_images_valid.sum()) == n_valid, rows=len(h), valid_images=n_valid,
+    sums_ok = _sums_match_avgs(h)
+    return _result(int(h.n_images_valid.sum()) == n_valid and sums_ok, sums_consistent=sums_ok, rows=len(h),
+                   valid_images=n_valid,
                    counted=int(h.n_images_valid.sum()), hours_with_incident=int(h.has_incident_500m.sum()),
                    hours_missing_counts=int(h.avg_total_vehicles.isna().sum()))
 

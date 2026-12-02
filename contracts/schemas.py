@@ -21,7 +21,7 @@ from datetime import date
 import pandas as pd
 import pandera.pandas as pa
 
-CONTRACT_VERSION = "0.2.0"
+CONTRACT_VERSION = "0.3.0"
 TZ = "Asia/Bangkok"
 
 REJECT_REASONS = ["unparseable_name", "unknown_camera", "corrupt", "blank", "too_small", "duplicate"]
@@ -143,6 +143,11 @@ mart_camera_hourly = pa.DataFrameSchema(
         "avg_bus": col("float", nullable=True, checks=[GE0]),
         "avg_truck": col("float", nullable=True, checks=[GE0]),
         "avg_total_vehicles": col("float", nullable=True, checks=[GE0]),
+        "sum_car": col("int", nullable=True, checks=[GE0]),               # vehicles over all images of the hour
+        "sum_motorcycle": col("int", nullable=True, checks=[GE0]),
+        "sum_bus": col("int", nullable=True, checks=[GE0]),
+        "sum_truck": col("int", nullable=True, checks=[GE0]),
+        "sum_total_vehicles": col("int", nullable=True, checks=[GE0]),
         "precipitation_mm": col("float", nullable=True, checks=[GE0]),
         "rain_station_mm": col("float", nullable=True, checks=[GE0]),
         "temperature_c": col("float", nullable=True),
