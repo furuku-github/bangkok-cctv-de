@@ -3,6 +3,12 @@
 แก้ contract เมื่อไหร่ → ขยับ `CONTRACT_VERSION` ใน `schemas.py` + เพิ่มรายการที่นี่ + แจ้ง repo ที่ได้รับผลกระทบ
 (MAJOR = ลบหรือเปลี่ยนชื่อ/type คอลัมน์, MINOR = เพิ่มคอลัมน์หรือตาราง, PATCH = แก้เอกสาร)
 
+## 0.3.1 · 2026-12-04
+
+- เลิกใช้โฟลเดอร์ Google Drive `CCTV_share` ข้อมูลที่แชร์อยู่บน Cloudflare R2 อย่างเดียว: DE เขียน `bma-cctv-lake` ส่วนเพื่อน DS เขียน `bma-cctv-landing/detection/` (ดู `README.md`)
+- `fact_detection.md`: อธิบาย `fact_detection_bbox.parquet` (1 แถวต่อ box ใช้ใน image API) ที่ DE ตรวจและนำเข้าอยู่แล้ว
+- ไม่มีการเปลี่ยนคอลัมน์หรือ type
+
 ## 0.3.0 · 2026-12-03
 
 - `mart_camera_hourly`: เพิ่ม `sum_car`, `sum_motorcycle`, `sum_bus`, `sum_truck`, `sum_total_vehicles` (int, null ได้) = จำนวนรถรวมทุกภาพที่ใช้ได้ในชั่วโมงนั้น

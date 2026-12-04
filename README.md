@@ -1,9 +1,10 @@
-# Bangkok CCTV · Data Engineering repo
+# Bangkok CCTV · Data Engineering + dashboard repo
 
 Dagster pipeline that turns Bangkok CCTV images plus five external sources (Open-Meteo weather, Bank of
 Thailand holidays, Longdo Traffic incidents, Pollution Control Department air quality,
-BMA junction traffic counts) into Bronze -> Silver -> Gold tables, and shares them with the
-model and frontend repos through a Google Drive folder. Schemas: `contracts/`.
+BMA junction traffic counts) into Bronze -> Silver -> Gold tables, serves them to the Streamlit dashboard
+(`frontend/`) through a small read-only API, and shares them with the model repo through Cloudflare R2.
+Schemas: `contracts/`.
 
 ## Architecture
 
@@ -16,33 +17,36 @@ flowchart LR
     PCD["PCD aqmthai<br/>air quality + rain"]
     BMA["BMA open data<br/>traffic counts"]
 
-    subgraph DE["DE repo (this repo) · Dagster in Docker Compose"]
+    subgraph DE["This repo · Docker Compose"]
         BR["Bronze<br/>data/raw/<br/>as received"]
         SV["Silver<br/>data/silver/<br/>clean · typed · checked"]
         GD["Gold<br/>data/gold/<br/>marts"]
+        API["Image + gold API<br/>FastAPI · :8080"]
+        FE["Dashboard<br/>Streamlit · :8501<br/>frontend/"]
     end
 
-    subgraph SH["Shared Google Drive folder · CCTV_share/"]
-        SS["silver/<br/>dim_camera · fact_image"]
-        DT["detection/<br/>fact_detection"]
-        GS["gold/<br/>5 marts"]
+    subgraph SH["Cloudflare R2"]
+        SS["lake: silver/<br/>dim_camera · fact_image · images"]
+        DT["landing: detection/<br/>fact_detection · fact_detection_bbox"]
+        GS["lake: gold/<br/>5 marts"]
     end
 
     ML["Model repo · DS<br/>train + inference"]
-    FE["Frontend repo<br/>dashboard"]
 
     CD & OM & BOT & LD & PCD & BMA --> BR
     BR --> SV --> GD
     SV -- publish --> SS
     SS --> ML
-    ML -- "vehicle counts" --> DT
-    DT -- "pull + validate" --> GD
+    ML -- "counts + boxes" --> DT
+    DT -- "pull + validate" --> SV
     GD -- publish --> GS
-    GS --> FE
+    SV & GD --> API --> FE
+    SS -. "photos (presigned URL, loaded by the browser)" .-> FE
 ```
 
-The three repos never import each other's code: they meet only at the Drive folder, and every table that
-crosses it is checked against `contracts/schemas.py`.
+The model repo never imports this repo's code: the two meet only at R2, and every table that crosses it is
+checked against `contracts/schemas.py`. The dashboard lives in `frontend/` but still reads data only through
+the API (`api_spec.md`), never `src/` or the parquet files directly.
 
 ### Dagster asset lineage
 
@@ -73,11 +77,13 @@ flowchart LR
     dim_camera --> camera_air_station
     fact_image --> fact_detection_fake:::silver
 
-    dim_camera --> publish_share_silver:::share
-    fact_image --> publish_share_silver
-    publish_share_silver --> fact_detection:::ext
+    dim_camera --> r2_lake_silver:::share
+    fact_image --> r2_lake_silver
+    r2_lake_silver --> fact_detection:::ext
     fact_detection --> detection_ingest:::silver
     fact_image --> detection_ingest
+    fact_detection --> detection_box_ingest:::silver
+    fact_image --> detection_box_ingest
 
     dim_camera --> gold_marts
     fact_image --> gold_marts
@@ -96,12 +102,12 @@ flowchart LR
     gold_marts --> mart_district_daily:::gold
     gold_marts --> mart_incident:::gold
     gold_marts --> mart_traffic_validation:::gold
-    mart_traffic_validation --> publish_share_gold:::share
-    gold_dim_camera --> publish_share_gold:::share
-    mart_camera_hourly --> publish_share_gold
-    mart_district_daily --> publish_share_gold
-    mart_incident --> publish_share_gold
-    publish_share_silver --> publish_share_gold
+    mart_traffic_validation --> r2_lake_gold:::share
+    gold_dim_camera --> r2_lake_gold:::share
+    mart_camera_hourly --> r2_lake_gold
+    mart_district_daily --> r2_lake_gold
+    mart_incident --> r2_lake_gold
+    r2_lake_silver --> r2_lake_gold
 ```
 
 More diagrams (including how one row of `mart_camera_hourly` is joined): [`docs/architecture.md`](docs/architecture.md).
@@ -115,11 +121,11 @@ Needs Docker Desktop (or Docker Engine + Compose v2.24 or newer), git, and about
 git clone https://github.com/furuku-github/bangkok-cctv-de.git
 cd bangkok-cctv-de
 
-# 2. settings: leave SHARE_DRIVE_FOLDER_ID empty to run locally, without Google Drive
+# 2. settings: leave the R2_* keys empty to run locally, without publishing
 cp .env.example .env
 
 # 3. Bangkok district boundaries (11 MB)
-mkdir -p data/raw/reference secrets
+mkdir -p data/raw/reference
 curl -L -o data/raw/reference/subdistricts.geojson \
   https://raw.githubusercontent.com/chingchai/OpenGISData-Thailand/master/subdistricts.geojson
 
@@ -133,8 +139,12 @@ docker compose exec -T code sh scripts/run_pipeline.sh      # same as: make pipe
 
 Dagster UI: <http://127.0.0.1:8000> (local only, Dagster has no auth). Results: `data/silver/`, `data/gold/`.
 
-> With `GDRIVE_SA_KEY` and `SHARE_DRIVE_FOLDER_ID` set in `.env`, the pipeline also **publishes to the shared
-> Drive folder**. Leave `SHARE_DRIVE_FOLDER_ID` empty unless you mean to do that.
+> With the four `R2_*` keys set in `.env`, the pipeline also **publishes to the shared R2 lake bucket** and reads
+> the model repo's detections from the landing bucket. Leave them empty unless you mean to do that.
+
+`make up` also starts the image + gold API (`api_spec.md`, <http://127.0.0.1:8080/api/v1/docs>) and the
+dashboard (<http://127.0.0.1:8501>). Without Docker: `make api` in one terminal, then `make frontend-venv`
+once and `make frontend` in another.
 
 | Task | Command | Make |
 |---|---|---|
@@ -165,8 +175,8 @@ while the other assets have no date and run once for the whole dataset. Running 
 image checks for every day. It also needs `dim_camera` (camera coordinates), so it runs after `core_silver`.
 There are no schedules: the data window is fixed (25-31 Aug 2026), so re-running on a timer adds nothing.
 
-Three containers share one image: `code` (gRPC code location, where runs execute), `webserver`, `daemon`.
-`./data` and `./secrets` (read-only) are bind-mounted; Dagster run history lives in the `dagster_home` volume
+Four containers share one image: `code` (gRPC code location, where runs execute), `webserver`, `daemon`, `api`.
+`./data` is bind-mounted (read-only for `api`); Dagster run history lives in the `dagster_home` volume
 (SQLite, no Postgres). `make down` stops it; `make docker-test` runs the tests inside the image.
 Python packages are pinned by `requirements.lock` (`make lock` refreshes it from `.venv`).
 
@@ -187,10 +197,12 @@ Without Dagster, every step runs as a plain module: `make silver`, `make gold`, 
 
 | Path | What |
 |---|---|
-| `src/` | pure functions, one module per silver table (`dim_camera`, `image_metadata` -> `fact_image`, `weather`, `holiday`, `incident`, `air`, `traffic`, `detection`) |
+| `src/` | pure functions, one module per silver table (`dim_camera`, `image_metadata` -> `fact_image`, `weather`, `holiday`, `incident`, `air`, `traffic`, `detection`, `detection_box`), `lake_r2` (publish), `serving` (API lookups) |
+| `api/` | FastAPI app (thin layer over `src/serving.py`) |
+| `frontend/` | Streamlit dashboard (`app.py`, `dashboard/views/`), own `requirements.txt` and `Dockerfile`; reads gold and photos from the API |
 | `scrapers/` | one file per source: fetch -> write-once bronze (`course_dataset`, `open_meteo`, `bot_holiday`, `longdo`, `pcd_air`, `bma_traffic`) |
 | `defs/` | Dagster assets (thin wrappers), asset checks, `definitions.py` |
-| `contracts/` | shared table contracts (pandera `schemas.py` + docs for the model and frontend repos) |
+| `contracts/` | shared table contracts (pandera `schemas.py` + docs for the model repo and the dashboard) |
 | `tests/` | `pytest` unit tests on synthetic data |
 
 Scrape window = `SCRAPE_START`..`SCRAPE_END` (image dates ±1 day). The `fact_image_in_scrape_window`
@@ -201,19 +213,35 @@ Course dataset: `course_drive_raw` downloads the public Drive folder once (skipp
 into `data/raw/course/fetched=<today>/` by hand). `cctv_info` and `cctv_images` then install the csv and
 extract the zip; both are idempotent.
 
-## Sharing with the team (Google Drive)
+## Dashboard (`frontend/`)
 
-Teammates never touch this repo's `data/`. `publish_share_silver` validates `dim_camera` and `fact_image`
-against `contracts/schemas.py`, writes them plus the contract docs to `$SHARE_DIR` (default `data/share`), and,
-when `GDRIVE_SA_KEY` and `SHARE_DRIVE_FOLDER_ID` are set, pushes each file to the same path in Pond's Drive
-folder through a service account, then checks md5 on Drive. A service account cannot create files in a
-personal Drive, so each path needs a placeholder uploaded once by hand (`python -m src.gdrive status` lists
-missing ones). The model repo writes `detection/fact_detection.parquet` there. `detection_ingest`
-pulls it, keeps a bronze copy, converts image file names to `image_id`, and writes silver `fact_detection` only if
-the file passes the contract, has no unknown ids or `fake-` versions, and lacks at most `DETECTION_MAX_MISSING_PCT`
-(0.5 %) of the valid images. A rejected file stops the run before gold, so nothing is published. Until the first
-delivery `fact_detection_fake` provides contract-shaped fake counts; `REQUIRE_REAL_DETECTION=1` forbids that.
-See `contracts/README.md`.
+Streamlit app, Thai/English, one opening page (camera photos with boxes) and four stories (where and when, weekday
+vs weekend, road groups, traffic vs PM2.5); the story outline is in `docs/storytelling_th.md`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GOLD_SOURCE` | `api` | `api` = `GET /api/v1/gold/manifest` · `local` = read `$DATA_DIR/gold` (also the fallback when the API fails, shown as a sidebar warning) |
+| `IMAGE_SOURCE` | `api` | `api` = photos + boxes from the API · `local` = `$DATA_DIR/raw/images`, no boxes except `frontend/fixtures/` |
+| `API_BASE_URL` | `http://127.0.0.1:8080` | `http://api:8080` inside Docker Compose |
+| `API_KEY` | – | sent as `X-API-Key` when the API sets one |
+| `DATA_DIR`, `GOLD_DIR`, `IMAGES_DIR` | `data`, `$DATA_DIR/gold`, `$DATA_DIR/raw/images` | same meaning as in the pipeline |
+
+The API builds the URLs it returns from `API_PUBLIC_BASE_URL` (Compose sets `http://127.0.0.1:8080`), because the
+browser opens them; the dashboard fetches gold files through its own `API_BASE_URL`.
+`tests/test_api.py::test_frontend_contract` lists the response fields the dashboard reads.
+
+## Sharing with the team (Cloudflare R2)
+
+Teammates never touch this repo's `data/`. `r2_lake_silver` and `r2_lake_gold` validate the contract tables
+against `contracts/schemas.py`, upload them (plus the contract docs) to the lake bucket with Content-MD5, and write
+`_manifest.json` last; the checks compare md5 on R2 with the local files. The model repo writes
+`detection/fact_detection.parquet` and `detection/fact_detection_bbox.parquet` to the landing bucket, which this
+repo only reads. `detection_ingest` pulls the counts, keeps a bronze copy, converts image file names to `image_id`,
+and writes silver `fact_detection` only if the file passes the contract, has no unknown ids or `fake-` versions, and
+lacks at most `DETECTION_MAX_MISSING_PCT` (0.5 %) of the valid images. A rejected file stops the run before gold,
+so nothing is published. `detection_box_ingest` does the same for the boxes (silver `fact_detection_box`, served by
+the API) and refuses a file whose boxes disagree with the counts. Until the first delivery `fact_detection_fake`
+provides contract-shaped fake counts; `REQUIRE_REAL_DETECTION=1` forbids that. See `contracts/README.md`.
 
 ## AI assistance
 

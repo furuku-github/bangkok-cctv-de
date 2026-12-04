@@ -21,7 +21,7 @@ from datetime import date
 import pandas as pd
 import pandera.pandas as pa
 
-CONTRACT_VERSION = "0.3.0"
+CONTRACT_VERSION = "0.3.1"
 TZ = "Asia/Bangkok"
 
 REJECT_REASONS = ["unparseable_name", "unknown_camera", "corrupt", "blank", "too_small", "duplicate"]
@@ -61,7 +61,7 @@ def _unique_non_null(column: str) -> pa.Check:
 GE0 = pa.Check.ge(0)
 
 
-# ---------------------------------------------------------------- silver (published to $SHARE_DIR/silver)
+# ---------------------------------------------------------------- silver (published to R2 lake bucket silver/)
 dim_camera = pa.DataFrameSchema(
     {
         "camera_id": col("int", unique=True),
@@ -114,7 +114,7 @@ fact_image = pa.DataFrameSchema(
     strict=True, ordered=False, name="fact_image",
 )
 
-# ---------------------------------------------------------------- written by the model repo ($SHARE_DIR/detection)
+# ---------------------------------------------------------------- written by the model repo (R2 landing bucket detection/)
 fact_detection = pa.DataFrameSchema(
     {
         "image_id": col("str"),
@@ -130,7 +130,7 @@ fact_detection = pa.DataFrameSchema(
     ordered=False, name="fact_detection",
 )
 
-# ---------------------------------------------------------------- gold ($SHARE_DIR/gold) — draft, may change before v1
+# ---------------------------------------------------------------- gold (R2 lake bucket gold/) — draft, may change before v1
 mart_camera_hourly = pa.DataFrameSchema(
     {
         "camera_id": col("int"),

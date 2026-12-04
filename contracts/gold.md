@@ -94,8 +94,9 @@ Contract version 0.3.0 · **ฉบับร่าง** ชื่อและค�
 
 ```python
 import os, pandas as pd, streamlit as st
-ROOT = os.environ["SHARE_DIR"]          # โฟลเดอร์แชร์ที่ซิงก์ไว้บนเครื่อง
+import io, requests
+API = os.environ["API_BASE_URL"]       # image + gold API (api_spec.md) หรืออ่านจาก R2 ตรงตาม README.md
 @st.cache_data
-def load(name): return pd.read_parquet(f"{ROOT}/gold/{name}.parquet")
+def load(name): return pd.read_parquet(io.BytesIO(requests.get(f"{API}/api/v1/gold/files/{name}.parquet").content))
 hourly = load("mart_camera_hourly")
 ```

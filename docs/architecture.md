@@ -5,7 +5,7 @@ PNG exports for slides and the video: [`system.png`](system.png), [`lineage.png`
 [`gold_join.png`](gold_join.png). To re-export after editing, render each block (e.g. on mermaid.live).
 The PNGs may lag behind the Mermaid sources; the sources are authoritative.
 
-## 1. System: three repos, one shared Drive folder
+## 1. System: three repos, one shared R2 storage
 
 ```mermaid
 flowchart LR
@@ -16,29 +16,31 @@ flowchart LR
     PCD["PCD aqmthai<br/>air quality + rain"]
     BMA["BMA open data<br/>traffic counts"]
 
-    subgraph DE["DE repo (this repo) · Dagster in Docker Compose"]
+    subgraph DE["This repo · Docker Compose"]
         BR["Bronze<br/>data/raw/<br/>as received"]
         SV["Silver<br/>data/silver/<br/>clean · typed · checked"]
         GD["Gold<br/>data/gold/<br/>marts"]
+        API["Image + gold API<br/>FastAPI · :8080"]
+        FE["Dashboard<br/>Streamlit · :8501<br/>frontend/"]
     end
 
-    subgraph SH["Shared Google Drive folder · CCTV_share/"]
-        SS["silver/<br/>dim_camera · fact_image"]
-        DT["detection/<br/>fact_detection"]
-        GS["gold/<br/>5 marts"]
+    subgraph SH["Cloudflare R2"]
+        SS["lake: silver/<br/>dim_camera · fact_image · images"]
+        DT["landing: detection/<br/>fact_detection · fact_detection_bbox"]
+        GS["lake: gold/<br/>5 marts"]
     end
 
     ML["Model repo · DS<br/>train + inference"]
-    FE["Frontend repo<br/>dashboard"]
 
     CD & OM & BOT & LD & PCD & BMA --> BR
     BR --> SV --> GD
     SV -- publish --> SS
     SS --> ML
-    ML -- "vehicle counts" --> DT
-    DT -- "pull + validate" --> GD
+    ML -- "counts + boxes" --> DT
+    DT -- "pull + validate" --> SV
     GD -- publish --> GS
-    GS --> FE
+    SV & GD --> API --> FE
+    SS -. "photos (presigned URL, loaded by the browser)" .-> FE
 ```
 
 ## 2. Dagster asset lineage
@@ -70,11 +72,13 @@ flowchart LR
     dim_camera --> camera_air_station
     fact_image --> fact_detection_fake:::silver
 
-    dim_camera --> publish_share_silver:::share
-    fact_image --> publish_share_silver
-    publish_share_silver --> fact_detection:::ext
+    dim_camera --> r2_lake_silver:::share
+    fact_image --> r2_lake_silver
+    r2_lake_silver --> fact_detection:::ext
     fact_detection --> detection_ingest:::silver
     fact_image --> detection_ingest
+    fact_detection --> detection_box_ingest:::silver
+    fact_image --> detection_box_ingest
 
     dim_camera --> gold_marts
     fact_image --> gold_marts
@@ -93,12 +97,12 @@ flowchart LR
     gold_marts --> mart_district_daily:::gold
     gold_marts --> mart_incident:::gold
     gold_marts --> mart_traffic_validation:::gold
-    mart_traffic_validation --> publish_share_gold:::share
-    gold_dim_camera --> publish_share_gold:::share
-    mart_camera_hourly --> publish_share_gold
-    mart_district_daily --> publish_share_gold
-    mart_incident --> publish_share_gold
-    publish_share_silver --> publish_share_gold
+    mart_traffic_validation --> r2_lake_gold:::share
+    gold_dim_camera --> r2_lake_gold:::share
+    mart_camera_hourly --> r2_lake_gold
+    mart_district_daily --> r2_lake_gold
+    mart_incident --> r2_lake_gold
+    r2_lake_silver --> r2_lake_gold
 ```
 
 Dashed boxes are external assets: `admin_boundary` (file placed by hand) and `fact_detection`

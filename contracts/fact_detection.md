@@ -1,6 +1,6 @@
 # Contract: `fact_image` → model → `fact_detection` (สำหรับเพื่อน DS)
 
-Contract version 0.3.0 · schema ที่ใช้ตรวจจริงอยู่ใน `schemas.py` (`fact_image`, `fact_detection`)
+Contract version 0.3.1 · schema ที่ใช้ตรวจจริงอยู่ใน `schemas.py` (`fact_image`, `fact_detection`)
 
 ## Input: `silver/fact_image.parquet` (อ่านอย่างเดียว)
 
@@ -28,7 +28,7 @@ Contract version 0.3.0 · schema ที่ใช้ตรวจจริงอ�
 
 ใช้ `silver/dim_camera.parquet` ประกอบได้ เช่น `site_id` ใช้แบ่ง split (กล้องที่ห่างกัน ≤50 ม. มี site เดียวกัน) และ `khet_th` สำหรับเขต
 
-## Output: `detection/fact_detection.parquet` (เพื่อน DS เขียน)
+## Output: `bma-cctv-landing/detection/fact_detection.parquet` (เพื่อน DS เขียน)
 
 1 แถวต่อ (`image_id`, `model_version`)
 
@@ -45,19 +45,28 @@ Contract version 0.3.0 · schema ที่ใช้ตรวจจริงอ�
 - **ต้องครอบคลุมทุกภาพที่ `is_valid = True`** ส่วนภาพที่ invalid จะใส่หรือไม่ใส่ก็ได้ แต่ DE จะตัดทิ้ง
 - คอลัมน์อื่นที่ใส่เพิ่ม (เช่น latency) ไม่ผิดกติกา แต่ฝั่ง DE จะไม่อ่าน ถ้าอยากให้ใช้ต้องขอเพิ่มใน contract
 - ถ้ามีหลายโมเดลให้รวมไว้ในไฟล์เดียวกัน แยกกันด้วย `model_version` แล้วบอก Pond ว่าจะใช้ version ไหนใน gold
-- เขียนทับทั้งไฟล์ได้ทุกครั้ง แต่ต้องเขียนเป็น `.tmp` ก่อนแล้วค่อย rename:
+- อัปโหลดทับทั้งไฟล์ได้ทุกครั้ง (`put_object` ทีเดียว ไม่ต้องลบก่อน) DE อ่านจาก landing อย่างเดียว ไม่เขียนกลับ
+
+## Output: `bma-cctv-landing/detection/fact_detection_bbox.parquet` (เพื่อน DS เขียน)
+
+1 แถวต่อ box ใช้วาดกรอบใน image API (ไม่ได้เข้า gold) ต้องมาจากรอบรันเดียวกับ `fact_detection.parquet`
+
+| column | type | กติกา |
+|---|---|---|
+| `image_id` | str | ต้องมีอยู่ใน `fact_image` |
+| `model_version` | str | ตรงกับใน `fact_detection.parquet` |
+| `box_idx` | int | 0..n-1 ต่อภาพ ไม่ซ้ำ |
+| `class` | str | `car` / `motorcycle` / `bus` / `truck` |
+| `score` | float | 0–1 |
+| `x1`, `y1`, `x2`, `y2` | float | pixel ในภาพต้นฉบับ มุมซ้ายบนเป็น 0,0 · `x1 < x2`, `y1 < y2` |
+
+- จำนวน box ต่อ class ของแต่ละภาพต้องเท่ากับ `n_*` ใน `fact_detection.parquet` ไม่งั้น DE จะไม่รับทั้งไฟล์
+- ภาพที่ไม่เจอรถไม่ต้องมีแถว (ดูจาก `fact_detection.parquet` ว่ารันแล้ว)
+
+ก่อนส่ง validate `fact_detection` ได้ด้วยสำเนา `contracts/schemas.py` (ต้องติดตั้ง `pandera>=0.20`):
 
 ```python
-import os, pandas as pd
-out = f"{ROOT}/detection/fact_detection.parquet"
-df.to_parquet(out + ".tmp", index=False)
-os.replace(out + ".tmp", out)
-```
-
-ก่อนส่ง validate ได้ด้วยสำเนา `contracts/schemas.py` (ต้องติดตั้ง `pandera>=0.20`):
-
-```python
-import sys; sys.path.insert(0, f"{ROOT}/contracts")
+import sys; sys.path.insert(0, "contracts")   # สำเนาจาก bma-cctv-lake/contracts/
 from schemas import validate
 validate("fact_detection", df)   # ถ้าผิดจะ raise และบอกทุกจุดที่ผิด
 ```
