@@ -1,0 +1,11 @@
+streamlit>=1.53,<2
+streamlit-echarts==0.7.0
+pandas==2.2.3
+numpy
+pyarrow
+pydeck
+networkx
+scikit-learn
+scipy
+Pillow<11.0.0
+requests

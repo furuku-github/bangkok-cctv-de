@@ -128,3 +128,26 @@ def test_api_key(client, monkeypatch):
     monkeypatch.setenv("API_KEY", "k")
     assert client.get("/api/v1/gold/manifest").status_code == 401
     assert client.get("/api/v1/gold/manifest", headers={"X-API-Key": "k"}).status_code == 200
+
+
+# ---- what frontend/dashboard reads (data.py, images.py, viewer.py, views/camera.py); change both sides together
+def test_frontend_contract(client):
+    m = client.get("/api/v1/gold/manifest").json()
+    assert {"version", "tables"} <= m.keys() and {"name", "url"} <= m["tables"][0].keys()
+    frames = client.get("/api/v1/cameras/7/images", params={"date": "2026-08-25", "hour": 17}).json()["images"]
+    assert {"image_id", "captured_at", "status"} <= frames[0].keys()
+    j = client.get(f"/api/v1/images/{frames[0]['image_id']}").json()
+    assert {"status", "image", "detections", "counts", "model"} <= j.keys()
+    assert {"url", "width", "height"} <= j["image"].keys()
+    d = j["detections"][0]
+    assert {"class", "confidence", "bbox"} <= d.keys() and {"x1", "y1", "x2", "y2"} <= d["bbox"].keys()
+    assert "class_agnostic_nms" in j["model"]
+
+
+def test_public_base_url_for_the_browser(client, monkeypatch):
+    # in Docker the dashboard calls http://api:8080, but URLs in the answers are opened by the browser
+    monkeypatch.setenv("API_PUBLIC_BASE_URL", "http://127.0.0.1:8080")
+    t = client.get("/api/v1/gold/manifest").json()["tables"][0]
+    assert t["url"].startswith("http://127.0.0.1:8080/api/v1/gold/files/")
+    url = client.get("/api/v1/images/7_20260825_170005").json()["image"]["url"]
+    assert url == "http://127.0.0.1:8080/api/v1/images/7_20260825_170005/jpeg"

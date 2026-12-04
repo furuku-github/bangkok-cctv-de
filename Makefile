@@ -5,7 +5,7 @@ export PYTHONPATH := $(CURDIR)
 # DAGSTER_HOME must be absolute, so it is set here rather than in .env
 export DAGSTER_HOME := $(CURDIR)/.dagster_home
 
-.PHONY: api boxes r2-check r2-upload venv test dev up down logs pipeline detection pipeline-local docker-test lock ingest fake_detection gold publish dim_camera fact_image scrape silver clean-silver
+.PHONY: frontend frontend-venv api boxes r2-check r2-upload venv test dev up down logs pipeline detection pipeline-local docker-test lock ingest fake_detection gold publish dim_camera fact_image scrape silver clean-silver
 
 venv:
 	python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -17,7 +17,7 @@ dev:            ## Dagster UI on :8000 (local only, never public)
 	mkdir -p .dagster_home && set -a && . ./.env && set +a && \
 	.venv/bin/dagster dev -m defs.definitions -h $(DAGSTER_HOST) -p 8000
 
-up:             ## Docker Compose: code + webserver + daemon, UI on http://127.0.0.1:8000
+up:             ## Docker Compose: Dagster :8000, API :8080, dashboard :8501 (all 127.0.0.1)
 	docker compose up -d --build
 
 down:
@@ -76,6 +76,13 @@ clean-silver:   ## bronze (data/raw) is never touched
 
 api:            ## image + gold API (api_spec.md) on http://127.0.0.1:8080, local only
 	set -a && . ./.env && set +a && .venv/bin/uvicorn api.app:app --host 127.0.0.1 --port 8080
+
+frontend-venv:  ## dashboard has its own deps (frontend/requirements.txt), kept apart from the pipeline venv
+	python3.12 -m venv .venv-frontend && .venv-frontend/bin/pip install -r frontend/requirements.txt
+
+frontend:       ## Streamlit dashboard on http://127.0.0.1:8501, reads the API (run `make api` first)
+	cd frontend && GOLD_SOURCE=api IMAGE_SOURCE=api API_BASE_URL=http://127.0.0.1:8080 DATA_DIR=$(CURDIR)/data \
+	../.venv-frontend/bin/streamlit run app.py --server.address 127.0.0.1 --server.port 8501
 
 boxes:          ## model repo's boxes on R2 landing -> silver fact_detection_box (served by the API)
 	set -a && . ./.env && set +a && $(PY) -m src.detection_box

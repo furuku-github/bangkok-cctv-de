@@ -1,0 +1,18 @@
+[theme]
+base = "light"
+primaryColor = "#1f1f1d"
+backgroundColor = "#f9f9f7"
+secondaryBackgroundColor = "#f1f0ec"
+textColor = "#0b0b0b"
+linkColor = "#1b64be"
+# One web font per property (Streamlit rule). Plex Sans Thai also covers Latin.
+font = "IBM Plex Sans Thai:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600&display=swap"
+codeFont = "IBM Plex Mono:https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap"
+baseFontSize = 15
+baseRadius = "0.6rem"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

@@ -1,0 +1,6 @@
+cctv_images/
+data/
+**/__pycache__/
+*.pyc
+cctv_info_with_district.csv
+parquet2csv.py

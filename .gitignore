@@ -2,6 +2,7 @@ data/
 .env
 *.parquet
 .venv/
+.venv-frontend/
 __pycache__/
 .pytest_cache/
 .dagster_home/
@@ -10,3 +11,7 @@ __pycache__/
 secrets/
 *.json.key
 data.zip
+
+# dashboard reads data through the API; never commit photos or gold copies under frontend/
+frontend/cctv_images/
+frontend/data/

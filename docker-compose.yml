@@ -1,4 +1,5 @@
-# Bangkok CCTV · DE pipeline.   docker compose up -d --build   ->  http://127.0.0.1:8000
+# Bangkok CCTV · DE pipeline + dashboard.   docker compose up -d --build
+#   Dagster UI http://127.0.0.1:8000 · API http://127.0.0.1:8080 · dashboard http://127.0.0.1:8501
 # Dagster UI has no auth: published on 127.0.0.1 only. Never change it to 0.0.0.0.
 name: cctv-de
 
@@ -42,13 +43,35 @@ services:
   api:                         # image + gold API for the frontend (api_spec.md); read-only on data/
     <<: *app
     command: ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "2"]
+    environment:
+      DATA_DIR: data
+      # URLs in the API responses are opened by the browser, so they must use the host port, not http://api:8080
+      API_PUBLIC_BASE_URL: ${API_PUBLIC_BASE_URL:-http://127.0.0.1:8080}
     ports:
-      - "127.0.0.1:8080:8080"     # local only; share with the frontend through Tailscale, never 0.0.0.0
+      - "127.0.0.1:8080:8080"     # local only; share through Tailscale if needed, never 0.0.0.0
     volumes:
       - ./data:/opt/dagster/app/data:ro
     depends_on:
       code:
         condition: service_healthy
+
+  frontend:                    # Streamlit dashboard (frontend/); reads gold + photos through the api service
+    build:
+      context: ./frontend
+    image: cctv-frontend:latest
+    environment:
+      GOLD_SOURCE: api
+      IMAGE_SOURCE: api
+      API_BASE_URL: http://api:8080   # container to container on the compose network
+      API_KEY: ${API_KEY:-}
+      DATA_DIR: /app/data             # local gold fallback when the API is down
+    volumes:
+      - ./data/gold:/app/data/gold:ro
+    ports:
+      - "127.0.0.1:8501:8501"     # local only, like Dagster and the API
+    depends_on:
+      - api
+    restart: unless-stopped
 
   daemon:
     <<: *app
