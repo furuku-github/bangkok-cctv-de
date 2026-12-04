@@ -214,3 +214,37 @@ def test_store_first_load_failure_raises(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     with pytest.raises(Exception):
         serving.Store(check_every_s=0).get()                            # no fact_image: nothing to serve
+
+
+def test_r2_mirror_serves_what_is_published(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import json
+    from src import r2, serving
+    img = _fact_image()
+    buf = {}
+    for key, df in {"silver/fact_image.parquet": img,
+                    "silver/fact_detection_box.parquet": build_fact_detection_box(*_boxes(), img),
+                    "gold/dim_camera.parquet": pd.DataFrame({"camera_id": [7, 8]})}.items():
+        b = io.BytesIO()
+        df.to_parquet(b)
+        buf[key] = b.getvalue()
+    md5 = {k: hashlib.md5(v).hexdigest() for k, v in buf.items()}
+    manifest = {"layers": {
+        "silver": {"files": {k: {"md5": v} for k, v in md5.items() if k.startswith("silver/")}},
+        "gold": {"files": {"gold/dim_camera.parquet": {"md5": md5["gold/dim_camera.parquet"]}},
+                 "published_at": "2026-12-04T18:00:00+00:00"}}}
+    store = {**buf, "_manifest.json": json.dumps(manifest).encode()}
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "local"))      # empty: must not be read
+    monkeypatch.setenv("API_DATA_SOURCE", "r2")
+    monkeypatch.setenv("API_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(r2, "get_bytes", lambda key, **_: store.get(key))
+    monkeypatch.setattr(serving, "mirror", serving.R2Mirror(check_every_s=0))
+    snap = serving.Store(check_every_s=0).get()
+    assert len(snap.images) == 4 and snap.model_version == "m@1"
+    m = serving.gold_manifest("http://h")
+    assert m["version"] == "2026-12-05T01:00:00+07:00" and m["tables"][0]["rows"] == 2
+
+    store["gold/dim_camera.parquet"] = b"half-way"                # publish in progress: md5 mismatch
+    serving.mirror.refresh(force=True)                            # logged, cached copy kept
+    assert serving.gold_manifest("http://h")["tables"][0]["rows"] == 2

@@ -7,6 +7,8 @@ GET /api/v1/gold/files/{table}.parquet             gold table bytes
 GET /api/v1/cameras/{camera_id}/images?date=&hour= image list of one camera-hour (no boxes)
 GET /api/v1/images/{image_id}                      one image: URL, size, detections, counts, model
 GET /api/v1/images/{image_id}/jpeg                 image bytes from IMAGES_DIR (only used when R2 is not configured)
+
+Data source: API_DATA_SOURCE (auto = R2 lake bucket when configured, else local $DATA_DIR), see src/serving.py.
 GET /healthz
 
 Optional auth: set API_KEY and send it as the X-API-Key header. Read-only; no endpoint writes anything.
@@ -31,6 +33,7 @@ store = serving.Store()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     """Load the data and the R2 client before the first request (the first call is otherwise ~1 s slower)."""
+    serving.mirror.refresh(force=True)
     store.get()
     if r2.enabled():
         r2.client()
@@ -92,8 +95,8 @@ def base_url(request: Request) -> str:
 @app.get("/healthz")
 def healthz():
     snap = store.get()
-    return {"ok": True, "images": len(snap.images), "processed_images": len(snap.processed),
-            "model_version": snap.model_version}
+    return {"ok": True, "source": serving.data_source(), "images": len(snap.images),
+            "processed_images": len(snap.processed), "model_version": snap.model_version}
 
 
 v1 = [Depends(require_key)]

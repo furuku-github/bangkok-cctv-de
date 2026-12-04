@@ -47,6 +47,9 @@ services:
       DATA_DIR: data
       # URLs in the API responses are opened by the browser, so they must use the host port, not http://api:8080
       API_PUBLIC_BASE_URL: ${API_PUBLIC_BASE_URL:-http://127.0.0.1:8080}
+      # auto = serve what is published on the R2 lake bucket when R2 is configured, else ./data
+      API_DATA_SOURCE: ${API_DATA_SOURCE:-auto}
+      API_CACHE_DIR: /tmp/cctv-api-r2
     ports:
       - "127.0.0.1:8080:8080"     # local only; share through Tailscale if needed, never 0.0.0.0
     volumes:

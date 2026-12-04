@@ -39,7 +39,9 @@ flowchart LR
     ML -- "counts + boxes" --> DT
     DT -- "pull (as received)" --> BR
     GD -- publish --> GS
-    SV & GD --> API --> FE
+    SS & GS -- "silver + gold (API_DATA_SOURCE=auto)" --> API
+    SV & GD -. "without R2 keys" .-> API
+    API --> FE
     SS -. "photos (presigned URL, loaded by the browser)" .-> FE
 ```
 

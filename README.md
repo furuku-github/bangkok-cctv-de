@@ -45,7 +45,9 @@ flowchart LR
     ML -- "counts + boxes" --> DT
     DT -- "pull (as received)" --> BR
     GD -- publish --> GS
-    SV & GD --> API --> FE
+    SS & GS -- "silver + gold (API_DATA_SOURCE=auto)" --> API
+    SV & GD -. "without R2 keys" .-> API
+    API --> FE
     SS -. "photos (presigned URL, loaded by the browser)" .-> FE
 ```
 
@@ -266,8 +268,13 @@ kept, every image's boxes must match its counts, and the step fails rather than 
 `r2_lake_silver` waits for both, so R2 never mixes two model runs. Until the first delivery `fact_detection_fake`
 provides contract-shaped fake counts; `REQUIRE_REAL_DETECTION=1` forbids that. See `contracts/README.md`.
 
-The API (`api/app.py`; endpoints in `/api/v1/docs`, the fields the dashboard relies on in `tests/test_api.py`) reads local silver and gold and reloads them
-when a file changes; if a reload fails it keeps serving the previous data. Photo URLs are presigned R2 links (6 h),
+The API (`api/app.py`; endpoints in `/api/v1/docs`, the fields the dashboard relies on in `tests/test_api.py`) serves
+what was published: with R2 configured (`API_DATA_SOURCE=auto`, the default) it reads `_manifest.json` on the lake
+bucket every `API_R2_CHECK_S` (60 s), downloads gold and silver `fact_image` / `fact_detection_box` whose md5 changed
+into `API_CACHE_DIR`, and checks each download against the manifest. Without R2 keys, or with
+`API_DATA_SOURCE=local`, it reads `$DATA_DIR` instead. If a refresh or reload fails (R2 down, publish half-way) it
+keeps serving the previous data; with `r2` and no cached copy yet (first start offline) it does not start.
+`/healthz` shows the source in use. Photo URLs are presigned R2 links (6 h),
 or `R2_PUBLIC_BASE_URL` when the bucket has a public domain; without R2 the API serves the JPEG itself.
 `API_KEY` (optional) makes every `/api/v1` call need the `X-API-Key` header.
 

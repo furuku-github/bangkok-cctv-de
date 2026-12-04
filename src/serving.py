@@ -1,9 +1,12 @@
 """Read side of the image API (api/app.py): pure lookups over silver, gold and the lake bucket on R2.
 
-Data comes from local files under $DATA_DIR, reloaded when a file changes:
+Tables, reloaded when a file changes:
     silver/fact_image.parquet           every image, with its status (valid / blank / frozen)
-    silver/fact_detection_box.parquet   boxes of one model run (src/detection_box.py); may cover part of the images
+    silver/fact_detection_box.parquet   boxes of one model run (src/detection_box.py)
     gold/*.parquet                      served as files, listed by gold_manifest()
+API_DATA_SOURCE picks where they come from: `r2` = the R2 lake bucket (what was published), mirrored into
+API_CACHE_DIR and refreshed when _manifest.json changes (checked every API_R2_CHECK_S, default 60 s); `local` =
+$DATA_DIR on this machine; `auto` (default) = r2 when R2 is configured, else local.
 Image bytes are not served here when R2 is configured: the browser loads them from the lake bucket with a
 presigned URL (or R2_PUBLIC_BASE_URL when the bucket has a public domain).
 
@@ -12,9 +15,11 @@ API image ids are `{camera_id}_{YYYYMMDD}_{HHMMSS}`; silver uses `{camera_id}_{Y
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -25,7 +30,7 @@ import pandas as pd
 
 from src import config, r2
 from src.detection_box import CLASSES
-from src.lake_r2 import bronze_image_key, silver_image_key
+from src.lake_r2 import MANIFEST, bronze_image_key, silver_image_key
 
 log = logging.getLogger(__name__)
 API_SCHEMA_VERSION = 1
@@ -56,6 +61,32 @@ def model_version() -> str | None:
     """Model whose boxes are served when silver holds several: DETECTION_MODEL_VERSION, else the one gold uses."""
     return ((os.environ.get("DETECTION_MODEL_VERSION") or os.environ.get("GOLD_MODEL_VERSION") or "").strip()
             or None)
+
+
+def data_source() -> str:
+    want = (os.environ.get("API_DATA_SOURCE") or "auto").strip().lower()
+    if want == "auto":
+        return "r2" if r2.enabled() else "local"
+    if want not in {"local", "r2"}:
+        raise ValueError(f"API_DATA_SOURCE must be auto, local or r2, not {want!r}")
+    return want
+
+
+def cache_dir() -> Path:
+    return Path(os.environ.get("API_CACHE_DIR") or Path(tempfile.gettempdir()) / "cctv-api-r2")
+
+
+def data_root() -> Path:
+    """Folder holding silver/ and gold/ for the current source."""
+    return cache_dir() if data_source() == "r2" else config.data_dir()
+
+
+def silver_file(name: str) -> Path:
+    return data_root() / "silver" / f"{name}.parquet"
+
+
+def gold_dir() -> Path:
+    return data_root() / "gold"
 
 
 def public_base_url() -> str | None:
@@ -115,6 +146,89 @@ def load_boxes(path: Path, want: str | None = None) -> tuple[dict, set, str | No
     return boxes, processed, want
 
 
+class StaleMirror(RuntimeError):
+    """R2 is half-way through a publish (a file does not match the manifest yet); try again later."""
+
+
+MIRROR_SILVER = ("fact_image", "fact_detection_box")
+
+
+class R2Mirror:
+    """Keeps API_CACHE_DIR/{silver,gold} equal to the R2 lake bucket. Reads _manifest.json (written last by every
+    publish), downloads only files whose md5 changed, checks each download against the manifest md5 and writes it
+    atomically. A failed refresh keeps the cached files (it only raises when nothing is cached yet)."""
+
+    def __init__(self, check_every_s: float | None = None):
+        self.check_every_s = (float(os.environ.get("API_R2_CHECK_S") or 60) if check_every_s is None
+                              else check_every_s)
+        self._lock = threading.Lock()
+        self._checked = float("-inf")
+        self._md5: dict[str, str] = {}
+        self.gold_version: str | None = None
+
+    def refresh(self, force: bool = False) -> None:
+        if data_source() != "r2":
+            return
+        now = time.monotonic()
+        if not force and now - self._checked < self.check_every_s:
+            return
+        if not self._lock.acquire(blocking=force):
+            return                                        # another thread is refreshing
+        try:
+            self._checked = now
+            try:
+                self._sync()
+            except Exception:
+                if not (cache_dir() / "silver" / "fact_image.parquet").exists():
+                    raise
+                log.exception("R2 refresh failed; still serving the cached copy")
+        finally:
+            self._lock.release()
+
+    def _wanted(self, manifest: dict) -> dict[str, str]:
+        layers = manifest.get("layers", {})
+        silver = layers.get("silver", {}).get("files", {})
+        gold = layers.get("gold", {}).get("files", {})
+        want = {k: v["md5"] for k, v in gold.items() if k.startswith("gold/") and k.endswith(".parquet")}
+        want |= {k: silver[k]["md5"] for k in (f"silver/{n}.parquet" for n in MIRROR_SILVER) if k in silver}
+        if "silver/fact_image.parquet" not in want:
+            raise StaleMirror("R2 manifest lists no silver/fact_image.parquet")
+        return want
+
+    def _have(self, key: str) -> str | None:
+        if key not in self._md5:
+            p = cache_dir() / key
+            if p.exists():
+                self._md5[key] = r2.md5_of(p)
+        return self._md5.get(key)
+
+    def _sync(self) -> None:
+        raw = r2.get_bytes(MANIFEST)
+        if raw is None:
+            raise StaleMirror("R2 lake has no _manifest.json")
+        manifest = json.loads(raw)
+        want = self._wanted(manifest)
+        for key, md5 in want.items():
+            if self._have(key) == md5:
+                continue
+            data = r2.get_bytes(key)
+            if data is None or hashlib.md5(data).hexdigest() != md5:  # noqa: S324 - integrity, matches the ETag
+                raise StaleMirror(f"{key} on R2 does not match the manifest yet")
+            dest = cache_dir() / key
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(f"{dest.name}.{os.getpid()}.tmp")
+            tmp.write_bytes(data)
+            tmp.replace(dest)
+            self._md5[key] = md5
+        for p in (cache_dir() / "gold").glob("*.parquet"):         # tables no longer published
+            if f"gold/{p.name}" not in want:
+                p.unlink(missing_ok=True)
+        self.gold_version = manifest.get("layers", {}).get("gold", {}).get("published_at")
+
+
+mirror = R2Mirror()
+
+
 class Store:
     """Thread-safe holder of the current Snapshot; checks file mtimes at most every few seconds."""
 
@@ -126,7 +240,7 @@ class Store:
         self.check_every_s = check_every_s
 
     def _paths(self) -> tuple[Path, Path]:
-        return config.silver_path("fact_image"), config.silver_path("fact_detection_box")
+        return silver_file("fact_image"), silver_file("fact_detection_box")
 
     def _load(self) -> Snapshot:
         img, box = self._paths()
@@ -141,6 +255,7 @@ class Store:
         now = time.monotonic()
         if snap is not None and now - self._checked < self.check_every_s:
             return snap
+        mirror.refresh(force=snap is None)
         if not self._lock.acquire(blocking=snap is None):
             return snap                                   # another thread is reloading
         try:
@@ -237,7 +352,8 @@ def local_image_path(snap: Snapshot, image_id: str) -> Path:
 
 # ---------------------------------------------------------------- gold
 def gold_files() -> list[Path]:
-    return sorted(config.gold_dir().glob("*.parquet"))
+    mirror.refresh()
+    return sorted(gold_dir().glob("*.parquet"))
 
 
 def _sha256(p: Path) -> str:
@@ -262,14 +378,16 @@ def gold_manifest(base_url: str) -> dict:
         tables = [{"name": p.stem, "url": f"/api/v1/gold/files/{p.name}", "rows": pq.read_metadata(p).num_rows,
                    "bytes": p.stat().st_size, "sha256": _sha256(p)} for p in files]
         _gold_cache.clear()
-        _gold_cache[stamp] = {"version": pd.Timestamp(newest, unit="s", tz=config.TZ).floor("s").isoformat(),
+        version = (pd.Timestamp(mirror.gold_version).tz_convert(config.TZ) if data_source() == "r2"
+                   and mirror.gold_version else pd.Timestamp(newest, unit="s", tz=config.TZ))
+        _gold_cache[stamp] = {"version": version.floor("s").isoformat(),
                               "schema_version": API_SCHEMA_VERSION, "tables": tables}
     out = _gold_cache[stamp]
     return {**out, "tables": [{**t, "url": base_url.rstrip("/") + t["url"]} for t in out["tables"]]}
 
 
 def gold_file(name: str) -> Path:
-    p = config.gold_dir() / name
+    p = gold_dir() / name
     if not re.fullmatch(r"[a-z0-9_]+\.parquet", name) or not p.is_file():
         raise NotFound("table_not_found", f"No gold table {name}")
     return p
