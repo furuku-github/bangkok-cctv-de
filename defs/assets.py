@@ -12,7 +12,7 @@ from scrapers import longdo as longdo_scraper
 from scrapers import open_meteo as open_meteo_scraper
 from scrapers import pcd_air as pcd_scraper
 from src import air, config, detection, dim_camera as dim_camera_mod, holiday as holiday_mod
-from src import fake_detection, gold, image_metadata, incident as incident_mod, share, traffic, weather
+from src import fake_detection, gold, image_metadata, incident as incident_mod, lake_r2, share, traffic, weather
 
 # ---------------------------------------------------------------- external (given, read-only) inputs
 admin_boundary = dg.AssetSpec("admin_boundary", group_name="bronze_reference",
@@ -242,8 +242,52 @@ def traffic_survey() -> dg.MaterializeResult:
                                           "junctions": int(df.crossroads.nunique())})
 
 
+# ---------------------------------------------------------------- R2 lake bucket (shared layer + backup)
+def _r2_result(context: dg.AssetExecutionContext, meta: dict) -> dg.MaterializeResult:
+    if "skipped" in meta:
+        context.log.info(meta["skipped"])
+    return dg.MaterializeResult(metadata=meta)
+
+
+@dg.asset(group_name="r2", deps=["publish_share_silver"], kinds={"s3", "parquet"},
+          description="Validate contract tables, upload contracts/ + every data/silver/*.parquet to "
+                      "$R2_LAKE_BUCKET/silver, then _manifest.json (skipped when R2 is not configured)")
+def r2_lake_silver(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    return _r2_result(context, lake_r2.publish_silver())
+
+
+@dg.asset(group_name="r2", deps=["publish_share_gold", "r2_lake_silver"], kinds={"s3", "parquet"},
+          description="Validate gold marts, upload every data/gold/*.parquet to $R2_LAKE_BUCKET/gold, then "
+                      "_manifest.json with detection_model_version (the frontend reads gold from here)")
+def r2_lake_gold(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    return _r2_result(context, lake_r2.publish_gold())
+
+
+@dg.asset(group_name="r2", kinds={"s3"},
+          deps=["course_drive_raw", "cctv_info", "open_meteo_raw", "bot_holiday_raw", "longdo_raw", "pcd_air_raw",
+                "bma_traffic_raw", "detection_ingest", admin_boundary],
+          description="Back up data/raw/ to $R2_LAKE_BUCKET/bronze (no images, no zip); write-once, "
+                      "files already there are not uploaded again")
+def r2_bronze(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    return _r2_result(context, lake_r2.publish_bronze())
+
+
+@dg.asset(group_name="r2", deps=["cctv_images"], kinds={"s3", "jpeg"},
+          description="Every raw image as received -> $R2_LAKE_BUCKET/bronze/images/<camera>/<file name> "
+                      "(rejected ones too); write-once, files already there are not uploaded again")
+def r2_images_bronze(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    return _r2_result(context, lake_r2.publish_bronze_images())
+
+
+@dg.asset(group_name="r2", deps=["fact_image", "r2_images_bronze"], kinds={"s3", "jpeg"},
+          description="Clean image set for training and the image API: only fact_image.is_valid -> "
+                      "$R2_LAKE_BUCKET/silver/images/<camera_id>/<image_id>.jpg, copied inside R2 from bronze")
+def r2_images_silver(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    return _r2_result(context, lake_r2.publish_silver_images())
+
 ASSETS = [course_drive_raw, cctv_info, cctv_images, dim_camera, fact_image, fact_detection_fake, publish_share_silver,
           detection_ingest,
           open_meteo_raw, bot_holiday_raw, longdo_raw, pcd_air_raw, bma_traffic_raw, weather_hourly, holiday, incident, air_hourly,
           air_station, camera_air_station, traffic_survey, gold_marts,
-          publish_share_gold]
+          publish_share_gold, r2_lake_silver, r2_lake_gold, r2_bronze,
+          r2_images_bronze, r2_images_silver]

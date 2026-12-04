@@ -5,7 +5,7 @@ export PYTHONPATH := $(CURDIR)
 # DAGSTER_HOME must be absolute, so it is set here rather than in .env
 export DAGSTER_HOME := $(CURDIR)/.dagster_home
 
-.PHONY: venv test dev up down logs pipeline detection pipeline-local docker-test lock ingest fake_detection gold publish dim_camera fact_image scrape silver clean-silver
+.PHONY: r2-check r2-upload venv test dev up down logs pipeline detection pipeline-local docker-test lock ingest fake_detection gold publish dim_camera fact_image scrape silver clean-silver
 
 venv:
 	python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -34,6 +34,12 @@ detection:      ## the model repo delivered: check it, rebuild gold, publish gol
 
 pipeline-local: ## same, without Docker (uses .venv and .dagster_home)
 	set -a && . ./.env && set +a && PATH=$(CURDIR)/.venv/bin:$$PATH sh scripts/run_pipeline.sh
+
+r2-check:       ## R2: list both buckets, put/delete one object in lake/_smoke/ (never writes landing, never prints keys)
+	set -a && . ./.env && set +a && $(PY) scripts/r2_smoke.py
+
+r2-upload:      ## R2: upload silver, gold, bronze (+ raw images) and valid images -> silver/images (Dagster job r2_upload)
+	mkdir -p .dagster_home && set -a && . ./.env && set +a && .venv/bin/dagster job execute -m defs.definitions -j r2_upload
 
 docker-test:    ## run the test suite inside the image
 	docker compose run --rm --no-deps code python -m pytest -q -p no:cacheprovider

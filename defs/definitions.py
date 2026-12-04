@@ -9,6 +9,8 @@ Jobs
 - gold_and_share  pull detections, gold marts from current silver, publish silver + gold to the share
 - detection_update the model repo delivered: detection_ingest (gate) -> gold -> publish gold only
 - open_meteo_days one run per day partition of open_meteo_raw (launch as a backfill)
+- r2_upload       lake -> R2 only (silver, gold, bronze, raw images -> bronze, valid images -> silver) from
+                  what is already on disk; skipped without R2 env
 No schedules: the data window is fixed (25-31 Aug 2026), so re-running on a timer adds nothing.
 """
 import dagster as dg
@@ -23,13 +25,15 @@ core_job = dg.define_asset_job(
 
 gold_share_job = dg.define_asset_job(
     "gold_and_share",
-    selection=dg.AssetSelection.assets("fact_detection_fake", "detection_ingest", "publish_share_silver", "publish_share_gold")
+    selection=dg.AssetSelection.assets("fact_detection_fake", "detection_ingest", "publish_share_silver", "publish_share_gold",
+                                       "r2_lake_silver", "r2_lake_gold", "r2_bronze")
     | dg.AssetSelection.groups("gold"),
 )
 
 detection_job = dg.define_asset_job(
     "detection_update",
-    selection=dg.AssetSelection.assets("detection_ingest", "publish_share_gold") | dg.AssetSelection.groups("gold"),
+    selection=dg.AssetSelection.assets("detection_ingest", "publish_share_gold", "r2_lake_gold", "r2_bronze")
+    | dg.AssetSelection.groups("gold"),
 )
 
 full_job = dg.define_asset_job(
@@ -37,7 +41,9 @@ full_job = dg.define_asset_job(
     selection=dg.AssetSelection.all() - dg.AssetSelection.assets("open_meteo_raw"),
 )
 
+r2_job = dg.define_asset_job("r2_upload", selection=dg.AssetSelection.groups("r2"))
+
 open_meteo_job = dg.define_asset_job("open_meteo_days", selection=dg.AssetSelection.assets("open_meteo_raw"))
 
 defs = dg.Definitions(assets=[*EXTERNAL, *ASSETS], asset_checks=CHECKS,
-                      jobs=[full_job, core_job, gold_share_job, detection_job, open_meteo_job])
+                      jobs=[full_job, core_job, gold_share_job, detection_job, open_meteo_job, r2_job])

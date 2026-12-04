@@ -7,7 +7,7 @@ import pandas as pd
 
 from contracts.schemas import validate
 from scrapers import bma_traffic, pcd_air
-from src import air, config, detection, gdrive, share
+from src import air, config, detection, gdrive, lake_r2, r2, share
 from src.image_metadata import IMAGE_EXTS, REJECT_REASONS
 from src.incident import CATEGORY_RULES
 
@@ -392,6 +392,60 @@ def publish_share_gold_roundtrip() -> dg.AssetCheckResult:
     return _result(same and drive_ok, **meta)
 
 
+# ---------------------------------------------------------------- R2 lake bucket
+def _r2_synced(layer: str) -> dg.AssetCheckResult:
+    """Every local file of the layer is on R2 with the same md5; for silver/gold the manifest was written last."""
+    if not r2.enabled():
+        return _result(True, status=r2.skip_reason())
+    pairs = lake_r2.expected_pairs(layer)
+    remote = r2.list_keys()
+    status = r2.remote_status(pairs, remote=remote)
+    bad = {k: v for k, v in status.items() if v != "ok"}
+    meta = {"files": len(pairs), "not_ok": len(bad), "examples": dg.MetadataValue.json(dict(list(bad.items())[:10]))}
+    ok = not bad
+    if layer in {"silver", "gold"} and not bad:
+        man = remote.get(lake_r2.MANIFEST)
+        newest = max(remote[k]["last_modified"] for _, k in pairs)
+        ok = man is not None and man["last_modified"] >= newest
+        meta["manifest_last"] = ok
+    if layer == "bronze":
+        stray = [k for k in remote if k.startswith("bronze/") and k.lower().endswith(".zip")]
+        ok = ok and not stray
+        meta["zip_in_bronze"] = len(stray)
+    if layer == "silver_images":  # nothing but the valid images (a rejected one must never reach training)
+        extra = set(k for k in remote if k.startswith("silver/images/")) - {k for _, k in pairs}
+        ok = ok and not extra
+        meta["unexpected_in_silver_images"] = dg.MetadataValue.json(sorted(extra)[:10])
+    return _result(ok, **meta)
+
+
+@dg.asset_check(asset="r2_lake_silver")
+def r2_lake_silver_synced() -> dg.AssetCheckResult:
+    return _r2_synced("silver")
+
+
+@dg.asset_check(asset="r2_lake_gold")
+def r2_lake_gold_synced() -> dg.AssetCheckResult:
+    return _r2_synced("gold")
+
+
+@dg.asset_check(asset="r2_bronze")
+def r2_bronze_synced() -> dg.AssetCheckResult:
+    """Every bronze file is on R2 (same md5) and bronze/ holds no zip."""
+    return _r2_synced("bronze")
+
+
+@dg.asset_check(asset="r2_images_bronze")
+def r2_images_bronze_synced() -> dg.AssetCheckResult:
+    """Every raw image under IMAGES_DIR is in bronze/images with the same md5."""
+    return _r2_synced("bronze_images")
+
+
+@dg.asset_check(asset="r2_images_silver")
+def r2_images_silver_synced() -> dg.AssetCheckResult:
+    """silver/images holds exactly the valid images of fact_image (same md5), nothing else."""
+    return _r2_synced("silver_images")
+
 CHECKS = [cctv_info_shape, cctv_images_complete, dim_camera_keys, dim_camera_admin_within, fact_image_keys,
           fact_image_valid_rate, fact_image_daylight_tz, fact_image_in_scrape_window, weather_hourly_complete,
           holiday_parsed, incident_keys, pcd_air_raw_complete, air_hourly_valid, air_station_enough_pm25,
@@ -399,4 +453,6 @@ CHECKS = [cctv_info_shape, cctv_images_complete, dim_camera_keys, dim_camera_adm
           mart_traffic_validation_shares, mart_traffic_validation_matched, fact_detection_fake_contract, publish_share_silver_roundtrip,
           detection_ingest_complete, detection_ingest_delivered, detection_ingest_plausible,
           mart_camera_hourly_has_counts, mart_camera_hourly_conserves, mart_district_daily_consistent,
-          mart_incident_contract, gold_dim_camera_contract, publish_share_gold_roundtrip]
+          mart_incident_contract, gold_dim_camera_contract, publish_share_gold_roundtrip,
+          r2_lake_silver_synced, r2_lake_gold_synced, r2_bronze_synced, r2_images_bronze_synced,
+          r2_images_silver_synced]
