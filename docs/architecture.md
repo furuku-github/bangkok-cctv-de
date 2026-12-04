@@ -33,11 +33,11 @@ flowchart LR
     ML["Model repo · DS<br/>train + inference"]
 
     CD & OM & BOT & LD & PCD & BMA --> BR
-    BR --> SV --> GD
+    BR -- "clean · gate" --> SV --> GD
     SV -- publish --> SS
     SS --> ML
     ML -- "counts + boxes" --> DT
-    DT -- "pull + validate" --> SV
+    DT -- "pull (as received)" --> BR
     GD -- publish --> GS
     SV & GD --> API --> FE
     SS -. "photos (presigned URL, loaded by the browser)" .-> FE
