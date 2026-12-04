@@ -7,7 +7,7 @@ import pandas as pd
 
 from contracts.schemas import validate
 from scrapers import bma_traffic, pcd_air
-from src import air, config, detection, gdrive, lake_r2, r2, share
+from src import air, config, detection, detection_box, lake_r2, r2
 from src.image_metadata import IMAGE_EXTS, REJECT_REASONS
 from src.incident import CATEGORY_RULES
 
@@ -230,7 +230,7 @@ def traffic_survey_valid() -> dg.AssetCheckResult:
                    legs_bad_coordinates=int(legs.lat.isna().sum()))
 
 
-# ---------------------------------------------------------------- share / detection
+# ---------------------------------------------------------------- detection
 def _detection_coverage(det: pd.DataFrame) -> dict:
     img = _read("fact_image")
     valid, known, ids = set(img.loc[img.is_valid, "image_id"]), set(img.image_id.dropna()), set(det.image_id)
@@ -243,24 +243,6 @@ def fact_detection_fake_contract() -> dg.AssetCheckResult:
     det = validate("fact_detection", _read("fact_detection_fake"))
     cov = _detection_coverage(det)
     return _result(cov["missing_valid"] == 0 and cov["unknown_ids"] == 0, rows=len(det), **cov)
-
-
-@dg.asset_check(asset="publish_share_silver")
-def publish_share_silver_roundtrip() -> dg.AssetCheckResult:
-    """Files in $SHARE_DIR read back, pass the contract, match local silver; on Drive, md5 matches."""
-    root = config.share_dir()
-    rows = {}
-    for name in share.SILVER_TABLES:
-        rows[name] = len(validate(name, pd.read_parquet(root / "silver" / f"{name}.parquet")))
-    same = all(rows[n] == len(_read(n)) for n in rows)
-    docs = all((root / "contracts" / f).exists() for f in share.CONTRACT_FILES)
-    meta = {**rows, "contract_docs": docs, "drive_sync": gdrive.enabled()}
-    drive_ok = True
-    if gdrive.enabled():  # md5 of every published file on Drive must equal the local copy
-        status = gdrive.remote_status(root, share.published_paths("silver", manifest=False))
-        drive_ok = all(v == "ok" for v in status.values())
-        meta["drive"] = dg.MetadataValue.json(status)
-    return _result(same and docs and drive_ok, **meta)
 
 
 @dg.asset_check(asset="detection_ingest", blocking=True)
@@ -289,6 +271,23 @@ def detection_ingest_plausible() -> dg.AssetCheckResult:
         return _result(True, WARN, status="not delivered yet")
     rep = detection.inspect(det, _read("fact_image"), detection.max_missing_pct())
     return _result(not rep.warnings, WARN, warnings=dg.MetadataValue.json(rep.warnings))
+
+
+@dg.asset_check(asset="detection_box_ingest", blocking=True)
+def detection_box_consistent() -> dg.AssetCheckResult:
+    """Silver fact_detection_box: ids in fact_image, known classes, valid boxes, no repeated box.
+    No file yet = passes (the image API then marks every valid image not_processed)."""
+    path = config.silver_path("fact_detection_box")
+    if not path.exists():
+        return _result(True, status="not delivered yet")
+    df = pd.read_parquet(path)
+    img = _read("fact_image")
+    boxes = df[df.box_idx.notna()]
+    bad = (sorted(set(df.image_id) - set(img.image_id.dropna()))[:3]
+           + sorted(set(boxes["class"]) - set(detection_box.CLASSES))
+           + ([] if ((boxes.x1 < boxes.x2) & (boxes.y1 < boxes.y2) & boxes.score.between(0, 1)).all() else ["box"]))
+    return _result(not bad and not df.duplicated(["image_id", "model_version", "box_idx"]).any(),
+                   problems=dg.MetadataValue.json(bad), **detection_box.metrics(df, img))
 
 
 # ---------------------------------------------------------------- gold
@@ -377,21 +376,6 @@ def gold_dim_camera_contract() -> dg.AssetCheckResult:
     return _result(g.equals(_read("dim_camera")), rows=len(g))
 
 
-@dg.asset_check(asset="publish_share_gold")
-def publish_share_gold_roundtrip() -> dg.AssetCheckResult:
-    """Gold files in $SHARE_DIR pass the contract and match local gold; on Drive, md5 matches."""
-    root = config.share_dir()
-    rows = {n: len(validate(n, pd.read_parquet(root / "gold" / f"{n}.parquet"))) for n in share.GOLD_TABLES}
-    same = all(rows[n] == len(_gold(n)) for n in rows)
-    meta = {**rows, "drive_sync": gdrive.enabled()}
-    drive_ok = True
-    if gdrive.enabled():
-        status = gdrive.remote_status(root, share.published_paths("gold", manifest=False))
-        drive_ok = all(v == "ok" for v in status.values())
-        meta["drive"] = dg.MetadataValue.json(status)
-    return _result(same and drive_ok, **meta)
-
-
 # ---------------------------------------------------------------- R2 lake bucket
 def _r2_synced(layer: str) -> dg.AssetCheckResult:
     """Every local file of the layer is on R2 with the same md5; for silver/gold the manifest was written last."""
@@ -450,9 +434,9 @@ CHECKS = [cctv_info_shape, cctv_images_complete, dim_camera_keys, dim_camera_adm
           fact_image_valid_rate, fact_image_daylight_tz, fact_image_in_scrape_window, weather_hourly_complete,
           holiday_parsed, incident_keys, pcd_air_raw_complete, air_hourly_valid, air_station_enough_pm25,
           camera_air_station_keys, camera_air_station_coverage, bma_traffic_raw_complete, traffic_survey_valid,
-          mart_traffic_validation_shares, mart_traffic_validation_matched, fact_detection_fake_contract, publish_share_silver_roundtrip,
-          detection_ingest_complete, detection_ingest_delivered, detection_ingest_plausible,
+          mart_traffic_validation_shares, mart_traffic_validation_matched, fact_detection_fake_contract,
+          detection_ingest_complete, detection_ingest_delivered, detection_ingest_plausible, detection_box_consistent,
           mart_camera_hourly_has_counts, mart_camera_hourly_conserves, mart_district_daily_consistent,
-          mart_incident_contract, gold_dim_camera_contract, publish_share_gold_roundtrip,
+          mart_incident_contract, gold_dim_camera_contract,
           r2_lake_silver_synced, r2_lake_gold_synced, r2_bronze_synced, r2_images_bronze_synced,
           r2_images_silver_synced]

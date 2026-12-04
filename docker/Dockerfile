@@ -15,6 +15,7 @@ COPY requirements.txt requirements.lock ./
 RUN pip install -r requirements.txt -c requirements.lock
 
 COPY src/ src/
+COPY api/ api/
 COPY scrapers/ scrapers/
 COPY defs/ defs/
 COPY contracts/ contracts/
@@ -23,4 +24,4 @@ COPY scripts/ scripts/
 COPY docker/dagster.yaml ${DAGSTER_HOME}/dagster.yaml
 COPY docker/workspace.yaml ./workspace.yaml
 
-# data/ and secrets/ are bind-mounted at runtime (see docker-compose.yml), never baked in.
+# data/ is bind-mounted at runtime (see docker-compose.yml), never baked in.

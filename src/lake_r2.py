@@ -35,9 +35,14 @@ import pyarrow.parquet as pq
 
 from contracts.schemas import CONTRACT_VERSION, validate
 from scrapers import course_dataset
-from src import config, gold, r2, share
+from src import config, gold, r2
 
 MANIFEST = "_manifest.json"
+CONTRACTS_DIR = Path(__file__).resolve().parent.parent / "contracts"
+CONTRACT_FILES = ["README.md", "fact_detection.md", "gold.md", "CHANGELOG.md", "schemas.py"]
+SILVER_TABLES = ["dim_camera", "fact_image"]   # contract tables, validated before upload
+GOLD_TABLES = ["dim_camera", "mart_camera_hourly", "mart_district_daily", "mart_incident",
+               "mart_traffic_validation"]
 BRONZE_SKIP_DIRS = {"images"}
 BRONZE_SKIP_SUFFIXES = {".zip", ".tmp"}
 LAYERS = ("silver", "gold", "bronze", "bronze_images", "silver_images")
@@ -58,7 +63,7 @@ def table_pairs(layer: str, root: Path | None = None) -> list[tuple[Path, str]]:
 
 
 def contract_pairs() -> list[tuple[Path, str]]:
-    return [(share.CONTRACTS_DIR / f, f"contracts/{f}") for f in share.CONTRACT_FILES]
+    return [(CONTRACTS_DIR / f, f"contracts/{f}") for f in CONTRACT_FILES]
 
 
 def bronze_pairs(raw: Path | None = None) -> list[tuple[Path, str]]:
@@ -210,7 +215,7 @@ def publish_silver(s3=None) -> dict:
         return _skip()
     pairs = contract_pairs() + table_pairs("silver")
     _require_local(pairs)  # before any read: reading an iCloud placeholder can hang
-    for name in share.SILVER_TABLES:  # contract tables must pass before anything leaves the machine
+    for name in SILVER_TABLES:  # contract tables must pass before anything leaves the machine
         validate(name, pd.read_parquet(config.silver_path(name)))
     rep = r2.sync(pairs, s3=s3 or r2.client(), remote=None)
     write_manifest("silver", {"files": _file_info(pairs)}, s3)
@@ -223,7 +228,7 @@ def publish_gold(s3=None) -> dict:
     pairs = table_pairs("gold")
     det = [config.silver_path(n) for n in ("fact_detection", "fact_detection_fake")]
     _require_local(pairs + [(p, "") for p in det if p.exists()])
-    for name in share.GOLD_TABLES:
+    for name in GOLD_TABLES:
         validate(name, pd.read_parquet(config.gold_path(name)))
     rep = r2.sync(pairs, s3=s3 or r2.client())
     version = detection_model_version()

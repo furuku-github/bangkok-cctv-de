@@ -11,17 +11,18 @@ from scrapers import course_dataset
 from scrapers import longdo as longdo_scraper
 from scrapers import open_meteo as open_meteo_scraper
 from scrapers import pcd_air as pcd_scraper
-from src import air, config, detection, dim_camera as dim_camera_mod, holiday as holiday_mod
-from src import fake_detection, gold, image_metadata, incident as incident_mod, lake_r2, share, traffic, weather
+from src import air, config, detection, detection_box, dim_camera as dim_camera_mod, holiday as holiday_mod
+from src import fake_detection, gold, image_metadata, incident as incident_mod, lake_r2, traffic, weather
 
 # ---------------------------------------------------------------- external (given, read-only) inputs
 admin_boundary = dg.AssetSpec("admin_boundary", group_name="bronze_reference",
                               description="Subdistrict polygons (chingchai/OpenGISData-Thailand), "
                                           "$DATA_DIR/raw/reference/subdistricts.geojson")
-fact_detection = dg.AssetSpec("fact_detection", group_name="share",
-                              description="Written by the model repo to $SHARE_DIR/detection/fact_detection.parquet "
+fact_detection = dg.AssetSpec("fact_detection", group_name="r2",
+                              description="Written by the model repo to $R2_LANDING_BUCKET/detection/: "
+                                          "fact_detection.parquet + fact_detection_bbox.parquet "
                                           "(contract: contracts/fact_detection.md)",
-                              deps=["publish_share_silver"])
+                              deps=["r2_lake_silver"])
 
 EXTERNAL = [admin_boundary, fact_detection]
 
@@ -77,7 +78,7 @@ def fact_image() -> dg.MaterializeResult:
     })
 
 
-# ---------------------------------------------------------------- share (Pond's Google Drive, $SHARE_DIR)
+# ---------------------------------------------------------------- detection (model repo, R2 landing bucket)
 @dg.asset(group_name="silver", deps=["fact_image"], kinds={"pandas", "parquet"},
           description="Contract-shaped fake detections (model_version fake-0.1) until the model repo delivers")
 def fact_detection_fake() -> dg.MaterializeResult:
@@ -85,18 +86,9 @@ def fact_detection_fake() -> dg.MaterializeResult:
     return dg.MaterializeResult(metadata=_meta(df, config.silver_path("fact_detection_fake")))
 
 
-@dg.asset(group_name="share", deps=["dim_camera", "fact_image"], kinds={"gdrive", "parquet"},
-          description="Validate against contracts/ and publish silver dim_camera + fact_image + contract docs "
-                      "to $SHARE_DIR")
-def publish_share_silver() -> dg.MaterializeResult:
-    paths = share.publish_silver()
-    return dg.MaterializeResult(metadata={
-        "share_dir": dg.MetadataValue.path(str(config.share_dir())),
-        **{name: dg.MetadataValue.path(str(p)) for name, p in paths.items()}})
-
-
-@dg.asset(group_name="silver", deps=["fact_image", fact_detection], kinds={"gdrive", "parquet"},
-          description="Pull the model repo's fact_detection, keep a bronze copy, convert file names to image_id and "
+@dg.asset(group_name="silver", deps=["fact_image", fact_detection], kinds={"s3", "parquet"},
+          description="Pull the model repo's fact_detection from the R2 landing bucket, keep a bronze "
+                      "copy, convert file names to image_id and "
                       "write silver fact_detection only if every valid image is covered (DETECTION_MAX_MISSING_PCT)")
 def detection_ingest(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
     report = detection.run()
@@ -107,6 +99,18 @@ def detection_ingest(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
         context.log.warning(w)
     return dg.MaterializeResult(metadata={"delivered": True, **report.metrics,
                                           "warnings": dg.MetadataValue.json(report.warnings)})
+
+
+@dg.asset(group_name="silver", deps=["fact_image", fact_detection], kinds={"s3", "parquet"},
+          description="Boxes of the model repo's latest run ($R2_LANDING_BUCKET/detection/fact_detection_bbox.parquet "
+                      "+ its counts) -> bronze copy -> silver fact_detection_box, for the image API. Only if boxes and "
+                      "counts agree; may cover part of the images. Gold does not read it")
+def detection_box_ingest(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    meta = detection_box.run()
+    if meta is None:
+        context.log.warning("R2 not configured or no box file in the landing bucket: silver left as it is")
+        return dg.MaterializeResult(metadata={"delivered": False})
+    return dg.MaterializeResult(metadata={"delivered": True, **meta})
 
 
 # ---------------------------------------------------------------- gold
@@ -131,14 +135,6 @@ def gold_marts(context: dg.AssetExecutionContext):
         key = f"gold_{name}" if name == "dim_camera" else name
         yield dg.MaterializeResult(asset_key=key, metadata={**_meta(df, config.gold_path(name)),
                                                             "detection_model_version": source})
-
-
-@dg.asset(group_name="share", deps=[*[s.key for s in GOLD_SPECS], "publish_share_silver"],
-          kinds={"gdrive", "parquet"},
-          description="Validate gold marts against contracts/ and publish to $SHARE_DIR/gold (+ Drive)")
-def publish_share_gold() -> dg.MaterializeResult:
-    paths = share.publish_gold()
-    return dg.MaterializeResult(metadata={name: dg.MetadataValue.path(str(p)) for name, p in paths.items()})
 
 
 # ---------------------------------------------------------------- bronze: scrapers
@@ -249,14 +245,14 @@ def _r2_result(context: dg.AssetExecutionContext, meta: dict) -> dg.MaterializeR
     return dg.MaterializeResult(metadata=meta)
 
 
-@dg.asset(group_name="r2", deps=["publish_share_silver"], kinds={"s3", "parquet"},
+@dg.asset(group_name="r2", deps=["dim_camera", "fact_image"], kinds={"s3", "parquet"},
           description="Validate contract tables, upload contracts/ + every data/silver/*.parquet to "
                       "$R2_LAKE_BUCKET/silver, then _manifest.json (skipped when R2 is not configured)")
 def r2_lake_silver(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
     return _r2_result(context, lake_r2.publish_silver())
 
 
-@dg.asset(group_name="r2", deps=["publish_share_gold", "r2_lake_silver"], kinds={"s3", "parquet"},
+@dg.asset(group_name="r2", deps=[*[s.key for s in GOLD_SPECS], "r2_lake_silver"], kinds={"s3", "parquet"},
           description="Validate gold marts, upload every data/gold/*.parquet to $R2_LAKE_BUCKET/gold, then "
                       "_manifest.json with detection_model_version (the frontend reads gold from here)")
 def r2_lake_gold(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
@@ -265,7 +261,7 @@ def r2_lake_gold(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
 
 @dg.asset(group_name="r2", kinds={"s3"},
           deps=["course_drive_raw", "cctv_info", "open_meteo_raw", "bot_holiday_raw", "longdo_raw", "pcd_air_raw",
-                "bma_traffic_raw", "detection_ingest", admin_boundary],
+                "bma_traffic_raw", "detection_ingest", "detection_box_ingest", admin_boundary],
           description="Back up data/raw/ to $R2_LAKE_BUCKET/bronze (no images, no zip); write-once, "
                       "files already there are not uploaded again")
 def r2_bronze(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
@@ -285,9 +281,9 @@ def r2_images_bronze(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
 def r2_images_silver(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
     return _r2_result(context, lake_r2.publish_silver_images())
 
-ASSETS = [course_drive_raw, cctv_info, cctv_images, dim_camera, fact_image, fact_detection_fake, publish_share_silver,
-          detection_ingest,
+ASSETS = [course_drive_raw, cctv_info, cctv_images, dim_camera, fact_image, fact_detection_fake,
+          detection_ingest, detection_box_ingest,
           open_meteo_raw, bot_holiday_raw, longdo_raw, pcd_air_raw, bma_traffic_raw, weather_hourly, holiday, incident, air_hourly,
           air_station, camera_air_station, traffic_survey, gold_marts,
-          publish_share_gold, r2_lake_silver, r2_lake_gold, r2_bronze,
+          r2_lake_silver, r2_lake_gold, r2_bronze,
           r2_images_bronze, r2_images_silver]

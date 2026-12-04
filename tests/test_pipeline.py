@@ -449,7 +449,7 @@ def test_bma_scrape(tmp_path):
             bma_traffic.csv_resources({"result": {"resources": [bad]}})
 
 
-# ---------------------------------------------------------------- contracts / share
+# ---------------------------------------------------------------- contracts
 def _fact_image_sample() -> pd.DataFrame:
     ts = pd.date_range("2026-08-25 06:00", periods=4, freq="10min", tz=config.TZ)
     return pd.DataFrame({
@@ -492,99 +492,6 @@ def test_fake_detection_contract_and_deterministic():
     assert set(a.image_id) == set(img.loc[img.is_valid, "image_id"])
     assert (a.model_version == MODEL_VERSION).all()
     assert a.loc[a[["n_car", "n_motorcycle", "n_bus", "n_truck"]].sum(axis=1) == 0, "mean_conf"].isna().all()
-
-
-def test_publish_tables_validates_and_guards_detection(tmp_path, monkeypatch):
-    from pandera.errors import SchemaErrors
-    from src import share
-    monkeypatch.setenv("SHARE_DIR", "")
-    monkeypatch.delenv("SHARE_DRIVE_FOLDER_ID", raising=False)  # never touch the real Drive from tests
-    monkeypatch.setenv("DATA_DIR", str(tmp_path / "d"))
-    assert config.share_dir() == tmp_path / "d" / "share"   # empty SHARE_DIR = unset
-    root = tmp_path / "share"
-    paths = share.publish_tables({"fact_image": _fact_image_sample()}, "silver", root)
-    assert paths["fact_image"].exists() and not list(root.rglob("*.tmp"))
-    manifest = json.loads((root / "_manifest.json").read_text())
-    assert manifest["tables"]["silver/fact_image"]["rows"] == 4
-    with pytest.raises(SchemaErrors):
-        share.publish_tables({"fact_image": _fact_image_sample().drop(columns="path")}, "silver", root)
-    with pytest.raises(ValueError):
-        share.publish_tables({}, "detection", root)
-    assert share.read_detection(root) is None
-
-
-# ---------------------------------------------------------------- Google Drive mirror (fake client)
-class FakeDrive:
-    """In-memory Drive: folders/files by id; `update` only works on existing files, like a service account."""
-
-    def __init__(self):
-        from src.gdrive import RemoteFile
-        self.RF, self.nodes, self.parent, self.data, self.n = RemoteFile, {}, {}, {}, 0
-
-    def add(self, parent: str, name: str, folder: bool = False, data: bytes = b"") -> str:
-        self.n += 1
-        fid = f"id{self.n}"
-        self.nodes[fid], self.parent[fid] = (name, folder), parent
-        if not folder:
-            self.data[fid] = data
-        return fid
-
-    def _rf(self, fid):
-        import hashlib
-        name, folder = self.nodes[fid]
-        return self.RF(fid, name, folder, None if folder else hashlib.md5(self.data[fid]).hexdigest())
-
-    def children(self, folder_id):
-        return [self._rf(f) for f, p in self.parent.items() if p == folder_id]
-
-    def update(self, file_id, local):
-        self.data[file_id] = local.read_bytes()
-        return self._rf(file_id)
-
-    def download(self, file_id, dest):
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(self.data[file_id])
-
-
-def test_gdrive_sync_up_requires_placeholders(tmp_path):
-    from src.gdrive import MissingPlaceholders, remote_status, resolve, sync_up
-    fd = FakeDrive()
-    silver = fd.add("root", "silver", folder=True)
-    fd.add(silver, "a.parquet", data=b"old")
-    (tmp_path / "silver").mkdir()
-    (tmp_path / "silver" / "a.parquet").write_bytes(b"new")
-    (tmp_path / "silver" / "b.parquet").write_bytes(b"bbb")
-
-    with pytest.raises(MissingPlaceholders) as e:      # b has no placeholder -> nothing uploaded
-        sync_up(tmp_path, ["silver/a.parquet", "silver/b.parquet"], fd, "root")
-    assert e.value.paths == ["silver/b.parquet"]
-    assert fd.data[resolve(fd, "root", "silver/a.parquet").id] == b"old"
-
-    assert remote_status(tmp_path, ["silver/a.parquet", "silver/b.parquet"], fd, "root") == {
-        "silver/a.parquet": "stale", "silver/b.parquet": "missing"}
-    fd.add(silver, "b.parquet")
-    sync_up(tmp_path, ["silver/a.parquet", "silver/b.parquet"], fd, "root")
-    assert set(remote_status(tmp_path, ["silver/a.parquet", "silver/b.parquet"], fd, "root").values()) == {"ok"}
-
-
-def test_gdrive_fetch(tmp_path):
-    from src.gdrive import fetch
-    fd = FakeDrive()
-    det = fd.add("root", "detection", folder=True)
-    assert fetch("detection/x.parquet", tmp_path / "x.parquet", fd, "root") is False
-    fd.add(det, "x.parquet", data=b"payload")
-    assert fetch("detection/x.parquet", tmp_path / "x.parquet", fd, "root") is True
-    assert (tmp_path / "x.parquet").read_bytes() == b"payload"
-
-
-def test_gdrive_disabled_without_config(monkeypatch, tmp_path):
-    from src import gdrive
-    monkeypatch.setenv("GDRIVE_SA_KEY", str(tmp_path / "nope.json"))
-    monkeypatch.setenv("SHARE_DRIVE_FOLDER_ID", "abc")
-    assert not gdrive.enabled()                     # key file missing
-    monkeypatch.setenv("SHARE_DRIVE_FOLDER_ID", "")
-    (tmp_path / "nope.json").write_text("{}")
-    assert not gdrive.enabled()                     # folder id empty
 
 
 # ---------------------------------------------------------------- gold
@@ -711,18 +618,6 @@ def test_pick_detection():
     assert list(pick_detection(real, fake, "v2").model_version) == ["v2"]
 
 
-def test_published_paths_layers():
-    from src.share import published_paths
-    assert published_paths()[0] == "_manifest.json"
-    assert "gold/mart_incident.parquet" in published_paths() and "silver/fact_image.parquet" in published_paths()
-    silver = published_paths("silver", manifest=False)
-    assert "_manifest.json" not in silver and "contracts/schemas.py" in silver
-    assert not any(p.startswith("gold/") for p in silver)
-    assert published_paths("gold", manifest=False) == [f"gold/{t}.parquet" for t in
-                                                       ["dim_camera", "mart_camera_hourly", "mart_district_daily",
-                                                        "mart_incident", "mart_traffic_validation"]]
-
-
 # ---------------------------------------------------------------- detection delivery gate
 def _delivery(ids, **kw):
     return pd.DataFrame({"image_id": list(ids), "n_car": 3, "n_motorcycle": 1, "n_bus": 1, "n_truck": 1,
@@ -792,31 +687,40 @@ def test_detection_gate_warns_and_selects_version():
 
 
 def test_detection_run_never_replaces_good_silver(tmp_path, monkeypatch):
-    from src import detection, share
-    for k, v in {"DATA_DIR": str(tmp_path), "SHARE_DIR": "", "SHARE_DRIVE_FOLDER_ID": "", "GOLD_MODEL_VERSION": "",
-                 "REQUIRE_REAL_DETECTION": "", "DETECTION_MAX_MISSING_PCT": ""}.items():
+    from src import detection
+    for k, v in {"DATA_DIR": str(tmp_path), "GOLD_MODEL_VERSION": "", "REQUIRE_REAL_DETECTION": "",
+                 "DETECTION_MAX_MISSING_PCT": ""}.items():
         monkeypatch.setenv(k, v)
     img = _many_images(50, 5)
-    silver, src = config.silver_path("fact_detection"), share.detection_path()
+    silver = config.silver_path("fact_detection")
     silver.parent.mkdir(parents=True)
-    src.parent.mkdir(parents=True)
     img.to_parquet(config.silver_path("fact_image"))
+    landing = {"df": None}                                                       # what R2 landing holds
+
+    def fetch_landing(dest_dir):
+        if landing["df"] is None:
+            return None
+        landing["df"].to_parquet(dest_dir / "fact_detection.parquet")
+        return dest_dir / "fact_detection.parquet"
+
+    monkeypatch.setattr(detection, "fetch_landing", fetch_landing)
     assert detection.run() is None and detection.read_silver() is None          # nothing delivered: fake allowed
     monkeypatch.setenv("REQUIRE_REAL_DETECTION", "1")
     with pytest.raises(detection.NotDelivered):
         detection.run()
     monkeypatch.setenv("REQUIRE_REAL_DETECTION", "")
 
-    _delivery(img.file_name).to_parquet(src)
-    assert detection.run().metrics["converted_ids"] == 55
+    landing["df"] = _delivery(img.file_name)
+    rep = detection.run()
+    assert rep.metrics["converted_ids"] == 55 and rep.metrics["source"].endswith("detection/fact_detection.parquet")
     detection.run()
     assert len(list(detection.bronze_root().rglob("*.parquet"))) == 1            # same content kept once
     good = silver.read_bytes()
-    _delivery(img.image_id.head(10)).to_parquet(src)                             # bad second delivery
+    landing["df"] = _delivery(img.image_id.head(10))                             # bad second delivery
     with pytest.raises(detection.DeliveryRejected):
         detection.run()
     assert silver.read_bytes() == good and len(list(detection.bronze_root().rglob("*.parquet"))) == 2
-    src.unlink()
+    landing["df"] = None
     with pytest.raises(detection.NotDelivered):                                  # no silent return to fake data
         detection.run()
 

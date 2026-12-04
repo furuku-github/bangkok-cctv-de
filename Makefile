@@ -5,7 +5,7 @@ export PYTHONPATH := $(CURDIR)
 # DAGSTER_HOME must be absolute, so it is set here rather than in .env
 export DAGSTER_HOME := $(CURDIR)/.dagster_home
 
-.PHONY: r2-check r2-upload venv test dev up down logs pipeline detection pipeline-local docker-test lock ingest fake_detection gold publish dim_camera fact_image scrape silver clean-silver
+.PHONY: api boxes r2-check r2-upload venv test dev up down logs pipeline detection pipeline-local docker-test lock ingest fake_detection gold publish dim_camera fact_image scrape silver clean-silver
 
 venv:
 	python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -68,8 +68,14 @@ fake_detection: fact_image
 gold: fake_detection  ## gold marts from silver (fake detections unless the real ones are passed in Dagster)
 	set -a && . ./.env && set +a && $(PY) -m src.gold
 
-publish: fact_image  ## validate against contracts/ and copy silver + docs to $$SHARE_DIR (Pond's Drive)
-	set -a && . ./.env && set +a && $(PY) -m src.share
+publish: fact_image  ## validate against contracts/ and upload silver + gold + contract docs to the R2 lake bucket
+	set -a && . ./.env && set +a && $(PY) -m src.lake_r2 silver gold
 
 clean-silver:   ## bronze (data/raw) is never touched
 	rm -rf data/silver data/gold
+
+api:            ## image + gold API (api_spec.md) on http://127.0.0.1:8080, local only
+	set -a && . ./.env && set +a && .venv/bin/uvicorn api.app:app --host 127.0.0.1 --port 8080
+
+boxes:          ## model repo's boxes on R2 landing -> silver fact_detection_box (served by the API)
+	set -a && . ./.env && set +a && $(PY) -m src.detection_box

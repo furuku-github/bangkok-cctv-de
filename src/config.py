@@ -34,14 +34,6 @@ def gold_dir() -> Path:
     return data_dir() / "gold"
 
 
-def share_dir() -> Path:
-    """Local copy of everything published to the team (mirrored to Drive by src/gdrive.py when configured).
-
-    Defaults to $DATA_DIR/share so tests and fresh clones never write into anyone's Drive.
-    """
-    return Path(os.environ.get("SHARE_DIR") or data_dir() / "share").expanduser()
-
-
 def scrape_window() -> tuple[date, date]:
     """Inclusive date window for every scraper.
 

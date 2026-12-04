@@ -12,7 +12,6 @@ x-app: &app
     DATA_DIR: data             # relative to /opt/dagster/app (the bind mount below)
   volumes:
     - ./data:/opt/dagster/app/data
-    - ./secrets:/opt/dagster/app/secrets:ro
     - dagster_home:/opt/dagster/dagster_home/storage
     - dagster_logs:/opt/dagster/dagster_home/compute_logs
   restart: unless-stopped
@@ -36,6 +35,17 @@ services:
     command: ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-w", "workspace.yaml"]
     ports:
       - "127.0.0.1:8000:3000"
+    depends_on:
+      code:
+        condition: service_healthy
+
+  api:                         # image + gold API for the frontend (api_spec.md); read-only on data/
+    <<: *app
+    command: ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "2"]
+    ports:
+      - "127.0.0.1:8080:8080"     # local only; share with the frontend through Tailscale, never 0.0.0.0
+    volumes:
+      - ./data:/opt/dagster/app/data:ro
     depends_on:
       code:
         condition: service_healthy

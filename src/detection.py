@@ -1,7 +1,7 @@
 """Silver `fact_detection`: the model repo's delivered counts, checked before anything downstream may use them.
 
     python -m src.detection
-Reads  $SHARE_DIR/detection/fact_detection.parquet (pulled from Drive when configured)
+Reads  $R2_LANDING_BUCKET/detection/fact_detection.parquet (written by the model repo; read-only here)
 Writes $DATA_DIR/raw/detection/fetched=YYYY-MM-DD/fact_detection_<md5>.parquet   (bronze copy, write-once)
        $DATA_DIR/silver/fact_detection.parquet                                   (only if the gate passes)
 
@@ -12,6 +12,7 @@ A delivery that fails the gate raises DeliveryRejected and leaves the previous s
 from __future__ import annotations
 
 import os
+import tempfile
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
@@ -20,10 +21,11 @@ from pathlib import Path
 import pandas as pd
 
 from contracts.schemas import validate
-from src import config, gdrive, share
+from src import config, r2
 from src.io import write_once, write_parquet
 
 COUNTS = ["n_car", "n_motorcycle", "n_bus", "n_truck"]
+LANDING_KEY = "detection/fact_detection.parquet"
 FAKE_PREFIX = "fake-"
 ZERO_SHARE_WARN = 0.8     # a camera with more empty images than this is suspicious
 
@@ -146,7 +148,7 @@ def bronze_root() -> Path:
 
 def keep_copy(path: Path, root: Path | None = None, fetched: date | None = None) -> Path:
     """Write-once bronze copy of the delivered bytes; the same content is kept only once."""
-    root, name = root or bronze_root(), f"fact_detection_{gdrive.md5_of(path)[:12]}.parquet"
+    root, name = root or bronze_root(), f"fact_detection_{r2.md5_of(path)[:12]}.parquet"
     have = sorted(root.glob(f"fetched=*/{name}"))
     if have:
         return have[0]
@@ -155,22 +157,32 @@ def keep_copy(path: Path, root: Path | None = None, fetched: date | None = None)
     return dest
 
 
+def fetch_landing(dest_dir: Path) -> Path | None:
+    """The delivery on the R2 landing bucket (read-only), or None when R2 is not configured or the file is absent."""
+    if not r2.enabled() or not r2.landing_bucket():
+        return None
+    return r2.get_file(LANDING_KEY, dest_dir / "fact_detection.parquet", bucket=r2.landing_bucket())
+
+
 def run() -> Report | None:
     """Returns the report, or None when nothing is delivered and fake detections may be used."""
     out = config.silver_path("fact_detection")
-    src = share.fetch_detection()
-    if src is None:
-        if real_required():
-            raise NotDelivered("REQUIRE_REAL_DETECTION is set but no detection/fact_detection.parquet was found")
-        if out.exists():
-            raise NotDelivered(f"a real delivery was used before ({out}) but the file is gone from the share; "
-                               "refusing to fall back to fake detections")
-        return None
-    copy = keep_copy(src)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = fetch_landing(Path(tmp))
+        if src is None:
+            if real_required():
+                raise NotDelivered(f"REQUIRE_REAL_DETECTION is set but R2 landing has no {LANDING_KEY} "
+                                  f"({r2.skip_reason() if not r2.enabled() else 'file absent'})")
+            if out.exists():
+                raise NotDelivered(f"a real delivery was used before ({out}) but the file is gone from R2 landing; "
+                                   "refusing to fall back to fake detections")
+            return None
+        copy = keep_copy(src)
     fact_image = pd.read_parquet(config.silver_path("fact_image"))
     det, report = build_fact_detection(pd.read_parquet(copy), fact_image, max_missing_pct(),
                                        os.environ.get("GOLD_MODEL_VERSION") or None)
     report.metrics["bronze_copy"] = str(copy)
+    report.metrics["source"] = f"r2://{r2.landing_bucket()}/{LANDING_KEY}"
     write_parquet(det, out)
     return report
 

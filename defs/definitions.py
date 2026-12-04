@@ -6,8 +6,9 @@ Jobs
                   one day each, the other assets run once, so on a fresh machine run `open_meteo_raw` for every
                   day first (UI: asset -> Materialize -> all partitions; CLI: `make pipeline` does it all).
 - core_silver     course download -> dim_camera -> fact_image
-- gold_and_share  pull detections, gold marts from current silver, publish silver + gold to the share
-- detection_update the model repo delivered: detection_ingest (gate) -> gold -> publish gold only
+- gold_and_share  pull detections, gold marts from current silver, publish silver + gold to R2
+- detection_update the model repo delivered: detection_ingest (gate) -> gold -> publish gold only; also
+                  detection_box_ingest (boxes for the image API)
 - open_meteo_days one run per day partition of open_meteo_raw (launch as a backfill)
 - r2_upload       lake -> R2 only (silver, gold, bronze, raw images -> bronze, valid images -> silver) from
                   what is already on disk; skipped without R2 env
@@ -25,14 +26,14 @@ core_job = dg.define_asset_job(
 
 gold_share_job = dg.define_asset_job(
     "gold_and_share",
-    selection=dg.AssetSelection.assets("fact_detection_fake", "detection_ingest", "publish_share_silver", "publish_share_gold",
+    selection=dg.AssetSelection.assets("fact_detection_fake", "detection_ingest", "detection_box_ingest",
                                        "r2_lake_silver", "r2_lake_gold", "r2_bronze")
     | dg.AssetSelection.groups("gold"),
 )
 
 detection_job = dg.define_asset_job(
     "detection_update",
-    selection=dg.AssetSelection.assets("detection_ingest", "publish_share_gold", "r2_lake_gold", "r2_bronze")
+    selection=dg.AssetSelection.assets("detection_ingest", "detection_box_ingest", "r2_lake_gold", "r2_bronze")
     | dg.AssetSelection.groups("gold"),
 )
 
