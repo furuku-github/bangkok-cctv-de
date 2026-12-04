@@ -12,9 +12,11 @@ API image ids are `{camera_id}_{YYYYMMDD}_{HHMMSS}`; silver uses `{camera_id}_{Y
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -25,6 +27,7 @@ from src import config, r2
 from src.detection_box import CLASSES
 from src.lake_r2 import bronze_image_key, silver_image_key
 
+log = logging.getLogger(__name__)
 API_SCHEMA_VERSION = 1
 STATUS = {None: "valid", "blank": "blank", "duplicate": "frozen"}  # other reject reasons do not occur in the data
 URL_TTL_S = 6 * 3600   # longer than the JSON cache (1 h), so a cached response never holds an expired URL
@@ -50,8 +53,9 @@ def to_api_id(silver_id: str) -> str:
 
 # ---------------------------------------------------------------- settings
 def model_version() -> str | None:
-    """Model whose boxes are served (only needed when silver holds several)."""
-    return (os.environ.get("DETECTION_MODEL_VERSION") or "").strip() or None
+    """Model whose boxes are served when silver holds several: DETECTION_MODEL_VERSION, else the one gold uses."""
+    return ((os.environ.get("DETECTION_MODEL_VERSION") or os.environ.get("GOLD_MODEL_VERSION") or "").strip()
+            or None)
 
 
 def public_base_url() -> str | None:
@@ -124,20 +128,37 @@ class Store:
     def _paths(self) -> tuple[Path, Path]:
         return config.silver_path("fact_image"), config.silver_path("fact_detection_box")
 
+    def _load(self) -> Snapshot:
+        img, box = self._paths()
+        images = load_images(img)
+        boxes, processed, version = load_boxes(box, model_version())
+        return Snapshot(images, boxes, processed, version, set(images.camera_id.unique()))
+
     def get(self) -> Snapshot:
-        now = datetime.now().timestamp()
-        if self._snap is not None and now - self._checked < self.check_every_s:
-            return self._snap
-        with self._lock:
+        """Current snapshot. Only one thread reloads; the others keep answering from the old snapshot meanwhile.
+        A failed reload is logged and the old snapshot stays in use (retried at the next check)."""
+        snap = self._snap
+        now = time.monotonic()
+        if snap is not None and now - self._checked < self.check_every_s:
+            return snap
+        if not self._lock.acquire(blocking=snap is None):
+            return snap                                   # another thread is reloading
+        try:
             self._checked = now
             img, box = self._paths()
             stamp = (_mtime(img), _mtime(box), model_version())
             if self._snap is None or stamp != self._stamp:
-                images = load_images(img)
-                boxes, processed, version = load_boxes(box, model_version())
-                self._snap = Snapshot(images, boxes, processed, version, set(images.camera_id.unique()))
-                self._stamp = stamp
+                try:
+                    new = self._load()
+                except Exception:
+                    if self._snap is None:
+                        raise                             # nothing to fall back to
+                    log.exception("reload failed; still serving the previous data")
+                else:
+                    self._snap, self._stamp = new, stamp
             return self._snap
+        finally:
+            self._lock.release()
 
 
 # ---------------------------------------------------------------- responses

@@ -1,6 +1,7 @@
 """Image API (api/app.py, src/serving.py) and the box ingest (src/detection_box.py) on a tiny fake lake."""
 from __future__ import annotations
 
+import dagster as dg
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
@@ -151,3 +152,65 @@ def test_public_base_url_for_the_browser(client, monkeypatch):
     assert t["url"].startswith("http://127.0.0.1:8080/api/v1/gold/files/")
     url = client.get("/api/v1/images/7_20260825_170005").json()["image"]["url"]
     assert url == "http://127.0.0.1:8080/api/v1/images/7_20260825_170005/jpeg"
+
+
+# ---- box ingest follows the detection gate; publish waits for both ingests; reload never drops good data
+def test_box_ingest_keeps_only_the_accepted_model():
+    boxes, counts = _boxes()
+    other = boxes.assign(model_version="old@0")
+    out = build_fact_detection_box(pd.concat([boxes, other]), counts, _fact_image())
+    assert set(out.model_version) == {"m@1"}
+    with pytest.raises(BoxesRejected, match="accepted counts"):
+        build_fact_detection_box(other, counts, _fact_image())
+
+
+def test_box_run_needs_accepted_counts(tmp_path, monkeypatch):
+    from src import detection, detection_box
+    from src.detection import NotDelivered
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("REQUIRE_REAL_DETECTION", "")
+    img = _fact_image()
+    write_parquet(img, config.silver_path("fact_image"))
+    boxes, counts = _boxes()
+
+    def fetch(d):
+        boxes.to_parquet(d / "b.parquet")
+        return d / "b.parquet"
+
+    monkeypatch.setattr(detection_box, "fetch", fetch)
+    monkeypatch.setattr(detection, "read_silver", lambda: None)
+    assert detection_box.run() is None                                  # gate has accepted nothing yet
+    monkeypatch.setattr(detection, "read_silver", lambda: counts)
+    assert detection_box.run()["boxes"] == 2
+    monkeypatch.setattr(detection_box, "fetch", lambda d: None)         # box file gone after boxes were served
+    with pytest.raises(NotDelivered):
+        detection_box.run()
+    monkeypatch.setattr(detection, "read_silver", lambda: None)
+    with pytest.raises(NotDelivered):
+        detection_box.run()
+
+
+def test_publish_waits_for_ingests():
+    from defs.definitions import defs
+    g = defs.get_repository_def().asset_graph
+    up = lambda k: {a.to_user_string() for a in g.get(dg.AssetKey(k)).parent_keys}   # noqa: E731
+    assert {"detection_ingest", "detection_box_ingest"} <= up("r2_lake_silver")
+    assert "detection_ingest" in up("detection_box_ingest")
+
+
+def test_store_keeps_old_data_when_reload_fails(client, monkeypatch):
+    from api import app as app_mod
+    store = app_mod.store
+    first = store.get()
+    write_parquet(pd.DataFrame({"x": [1]}), config.silver_path("fact_detection_box"))   # broken file
+    again = store.get()
+    assert again is first                                               # old snapshot still served
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/api/v1/images/7_20260825_170005").json()["detections"]
+
+
+def test_store_first_load_failure_raises(tmp_path, monkeypatch):
+    from src import serving
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    with pytest.raises(Exception):
+        serving.Store(check_every_s=0).get()                            # no fact_image: nothing to serve

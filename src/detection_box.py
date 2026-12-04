@@ -2,15 +2,17 @@
 
     python -m src.detection_box
 Reads  $R2_LANDING_BUCKET/detection/fact_detection_bbox.parquet   one row per box (written by the model repo)
-       $R2_LANDING_BUCKET/detection/fact_detection.parquet        per-image counts of the same run, which also
-                                                                  lists the images where the model found nothing
-Writes $DATA_DIR/raw/detection_box/fetched=YYYY-MM-DD/{fact_detection_bbox,fact_detection}_<md5>.parquet  (bronze)
+       $DATA_DIR/silver/fact_detection.parquet                    the counts detection_ingest accepted (the gate);
+                                                                  they pick the model_version (the one gold uses)
+                                                                  and list the images where nothing was found
+Writes $DATA_DIR/raw/detection_box/fetched=YYYY-MM-DD/fact_detection_bbox_<md5>.parquet  (bronze)
        $DATA_DIR/silver/fact_detection_box.parquet
+Run it after detection_ingest, so boxes, gold and the API always describe the same model run.
 
 Silver columns: image_id, model_version, box_idx, class, score, x1, y1, x2, y2.
 An image the model processed but found no vehicle in gets one row with box_idx and the box columns null, so
-"processed, nothing found" and "not processed yet" stay different. The run may cover only part of the images:
-coverage is not checked here (gold does not read this table). Boxes and counts of the same image must agree.
+"processed, nothing found" and "not processed yet" stay different. Boxes of other model versions are dropped;
+boxes and counts of the same image must agree.
 """
 from __future__ import annotations
 
@@ -20,12 +22,11 @@ from pathlib import Path
 
 import pandas as pd
 
-from src import config, r2
-from src.detection import normalize_ids
+from src import config, detection, r2
+from src.detection import NotDelivered, normalize_ids
 from src.io import write_once, write_parquet
 
 BOX_KEY = "detection/fact_detection_bbox.parquet"
-COUNT_KEY = "detection/fact_detection.parquet"
 CLASSES = ("car", "motorcycle", "bus", "truck")
 BOX_COLS = ["image_id", "model_version", "box_idx", "class", "score", "x1", "y1", "x2", "y2"]
 COUNTS = {f"n_{c}": c for c in CLASSES}
@@ -43,6 +44,11 @@ def build_fact_detection_box(boxes: pd.DataFrame, counts: pd.DataFrame, fact_ima
         raise BoxesRejected(f"box file lacks columns {missing}")
     boxes, _ = normalize_ids(boxes[BOX_COLS].copy(), fact_image)
     counts, _ = normalize_ids(counts[["image_id", "model_version", *COUNTS]].copy(), fact_image)
+    wanted = set(counts.model_version)
+    if len(boxes) and not boxes.model_version.isin(wanted).any():
+        raise BoxesRejected(f"box file has model_version {sorted(set(boxes.model_version))}, "
+                            f"the accepted counts have {sorted(wanted)}")
+    boxes = boxes[boxes.model_version.isin(wanted)].reset_index(drop=True)
     errors = []
     known = set(fact_image.image_id.dropna())
     for name, df in (("boxes", boxes), ("counts", counts)):
@@ -102,25 +108,37 @@ def keep_copy(src: Path, stem: str, root: Path | None = None, fetched: date | No
     return dest
 
 
-def fetch(tmp_dir: Path) -> tuple[Path, Path] | None:
-    """Download both landing files (read-only bucket). None when R2 or the files are not there."""
+def fetch(tmp_dir: Path) -> Path | None:
+    """Download the box file (read-only bucket). None when R2 is not configured or the file is absent."""
     if not r2.enabled() or not r2.landing_bucket():
         return None
-    got = [r2.get_file(k, tmp_dir / k.replace("/", "__"), bucket=r2.landing_bucket()) for k in (BOX_KEY, COUNT_KEY)]
-    return None if None in got else (got[0], got[1])
+    return r2.get_file(BOX_KEY, tmp_dir / "fact_detection_bbox.parquet", bucket=r2.landing_bucket())
+
+
+def _nothing(reason: str) -> None:
+    """No boxes to build: fine before the first delivery, an error once boxes were served (never keep stale ones)."""
+    out = config.silver_path("fact_detection_box")
+    if detection.real_required():
+        raise NotDelivered(f"REQUIRE_REAL_DETECTION is set but {reason}")
+    if out.exists():
+        raise NotDelivered(f"{out} is served but {reason}; refusing to keep boxes that no longer match gold")
+    return None
 
 
 def run() -> dict | None:
-    """Returns metrics, or None when nothing is delivered (the previous silver file, if any, stays)."""
+    """Returns metrics, or None when nothing is delivered yet."""
+    counts = detection.read_silver()   # only what the detection gate accepted
+    if counts is None:
+        return _nothing("silver fact_detection is missing (detection_ingest has not accepted a delivery)")
     with tempfile.TemporaryDirectory() as tmp:
-        files = fetch(Path(tmp))
-        if files is None:
-            return None
-        box_copy, count_copy = keep_copy(files[0], "fact_detection_bbox"), keep_copy(files[1], "fact_detection")
+        src = fetch(Path(tmp))
+        if src is None:
+            return _nothing(f"R2 landing has no {BOX_KEY}")
+        box_copy = keep_copy(src, "fact_detection_bbox")
     fact_image = pd.read_parquet(config.silver_path("fact_image"), columns=["image_id", "file_name", "is_valid"])
-    out = build_fact_detection_box(pd.read_parquet(box_copy), pd.read_parquet(count_copy), fact_image)
+    out = build_fact_detection_box(pd.read_parquet(box_copy), counts, fact_image)
     write_parquet(out, config.silver_path("fact_detection_box"))
-    return metrics(out, fact_image) | {"bronze_boxes": str(box_copy), "bronze_counts": str(count_copy)}
+    return metrics(out, fact_image) | {"bronze_boxes": str(box_copy)}
 
 
 def metrics(out: pd.DataFrame, fact_image: pd.DataFrame) -> dict:
@@ -133,4 +151,4 @@ def metrics(out: pd.DataFrame, fact_image: pd.DataFrame) -> dict:
 
 
 if __name__ == "__main__":
-    print(run() or "R2 not configured or nothing in the landing bucket")
+    print(run() or "nothing delivered yet")

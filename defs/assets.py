@@ -101,10 +101,10 @@ def detection_ingest(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
                                           "warnings": dg.MetadataValue.json(report.warnings)})
 
 
-@dg.asset(group_name="silver", deps=["fact_image", fact_detection], kinds={"s3", "parquet"},
-          description="Boxes of the model repo's latest run ($R2_LANDING_BUCKET/detection/fact_detection_bbox.parquet "
-                      "+ its counts) -> bronze copy -> silver fact_detection_box, for the image API. Only if boxes and "
-                      "counts agree; may cover part of the images. Gold does not read it")
+@dg.asset(group_name="silver", deps=["fact_image", fact_detection, "detection_ingest"], kinds={"s3", "parquet"},
+          description="Boxes of the model run gold uses ($R2_LANDING_BUCKET/detection/fact_detection_bbox.parquet, "
+                      "checked against the counts detection_ingest accepted) -> bronze copy -> silver "
+                      "fact_detection_box, for the image API. Fails instead of keeping boxes that no longer match")
 def detection_box_ingest(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
     meta = detection_box.run()
     if meta is None:
@@ -245,7 +245,8 @@ def _r2_result(context: dg.AssetExecutionContext, meta: dict) -> dg.MaterializeR
     return dg.MaterializeResult(metadata=meta)
 
 
-@dg.asset(group_name="r2", deps=["dim_camera", "fact_image"], kinds={"s3", "parquet"},
+@dg.asset(group_name="r2", deps=["dim_camera", "fact_image", "detection_ingest", "detection_box_ingest"],
+          kinds={"s3", "parquet"},
           description="Validate contract tables, upload contracts/ + every data/silver/*.parquet to "
                       "$R2_LAKE_BUCKET/silver, then _manifest.json (skipped when R2 is not configured)")
 def r2_lake_silver(context: dg.AssetExecutionContext) -> dg.MaterializeResult:

@@ -84,5 +84,5 @@ frontend:       ## Streamlit dashboard on http://127.0.0.1:8501, reads the API (
 	cd frontend && GOLD_SOURCE=api IMAGE_SOURCE=api API_BASE_URL=http://127.0.0.1:8080 DATA_DIR=$(CURDIR)/data \
 	../.venv-frontend/bin/streamlit run app.py --server.address 127.0.0.1 --server.port 8501
 
-boxes:          ## model repo's boxes on R2 landing -> silver fact_detection_box (served by the API)
+boxes:          ## boxes on R2 landing -> silver fact_detection_box for the API; needs the counts detection_ingest accepted (make detection does both)
 	set -a && . ./.env && set +a && $(PY) -m src.detection_box
