@@ -72,13 +72,15 @@ flowchart LR
     dim_camera --> camera_air_station
     fact_image --> fact_detection_fake:::silver
 
-    dim_camera --> r2_lake_silver:::share
-    fact_image --> r2_lake_silver
-    r2_lake_silver --> fact_detection:::ext
-    fact_detection --> detection_ingest:::silver
+    fact_detection:::ext --> detection_ingest:::silver
     fact_image --> detection_ingest
     fact_detection --> detection_box_ingest:::silver
+    detection_ingest --> detection_box_ingest
     fact_image --> detection_box_ingest
+    dim_camera --> r2_lake_silver:::share
+    fact_image --> r2_lake_silver
+    detection_ingest --> r2_lake_silver
+    detection_box_ingest --> r2_lake_silver
 
     dim_camera --> gold_marts
     fact_image --> gold_marts

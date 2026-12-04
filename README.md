@@ -6,6 +6,11 @@ BMA junction traffic counts) into Bronze -> Silver -> Gold tables, serves them t
 (`frontend/`) through a small read-only API, and shares them with the model repo through Cloudflare R2.
 Schemas: `contracts/`.
 
+**Current data (contract 0.4.0).** 100 cameras, 61,319 images from 25-31 Aug 2026, 06:00-21:00 (59,673 valid).
+Vehicle counts and boxes come from the model repo's `rfdetr-l-bma-ext-ft@1024-v1` (688,514 boxes, every valid
+image). Known limit: the model sometimes boxes one vehicle twice with two classes (mostly car + truck), so truck
+counts run high (9 % of boxes vs 1.1 % in the BMA survey) until the model repo applies class-agnostic NMS.
+
 ## Architecture
 
 ```mermaid
@@ -46,7 +51,7 @@ flowchart LR
 
 The model repo never imports this repo's code: the two meet only at R2, and every table that crosses it is
 checked against `contracts/schemas.py`. The dashboard lives in `frontend/` but still reads data only through
-the API (`api_spec.md`), never `src/` or the parquet files directly.
+the API (OpenAPI docs at <http://127.0.0.1:8080/api/v1/docs>), never `src/` or the parquet files directly.
 
 ### Dagster asset lineage
 
@@ -77,13 +82,15 @@ flowchart LR
     dim_camera --> camera_air_station
     fact_image --> fact_detection_fake:::silver
 
-    dim_camera --> r2_lake_silver:::share
-    fact_image --> r2_lake_silver
-    r2_lake_silver --> fact_detection:::ext
-    fact_detection --> detection_ingest:::silver
+    fact_detection:::ext --> detection_ingest:::silver
     fact_image --> detection_ingest
     fact_detection --> detection_box_ingest:::silver
+    detection_ingest --> detection_box_ingest
     fact_image --> detection_box_ingest
+    dim_camera --> r2_lake_silver:::share
+    fact_image --> r2_lake_silver
+    detection_ingest --> r2_lake_silver
+    detection_box_ingest --> r2_lake_silver
 
     dim_camera --> gold_marts
     fact_image --> gold_marts
@@ -121,7 +128,8 @@ Needs Docker Desktop (or Docker Engine + Compose v2.24 or newer), git, and about
 git clone https://github.com/furuku-github/bangkok-cctv-de.git
 cd bangkok-cctv-de
 
-# 2. settings: leave the R2_* keys empty to run locally, without publishing
+# 2. settings: as copied, R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY are empty, so nothing is read from or
+#    written to R2 (see "What a fresh run produces" below)
 cp .env.example .env
 
 # 3. Bangkok district boundaries (11 MB)
@@ -129,7 +137,7 @@ mkdir -p data/raw/reference
 curl -L -o data/raw/reference/subdistricts.geojson \
   https://raw.githubusercontent.com/chingchai/OpenGISData-Thailand/master/subdistricts.geojson
 
-# 4. build the image and start the three containers
+# 4. build the images and start the containers (Dagster, API, dashboard)
 docker compose up -d --build
 docker compose ps                  # wait until `code` is healthy
 
@@ -139,10 +147,19 @@ docker compose exec -T code sh scripts/run_pipeline.sh      # same as: make pipe
 
 Dagster UI: <http://127.0.0.1:8000> (local only, Dagster has no auth). Results: `data/silver/`, `data/gold/`.
 
-> With the four `R2_*` keys set in `.env`, the pipeline also **publishes to the shared R2 lake bucket** and reads
-> the model repo's detections from the landing bucket. Leave them empty unless you mean to do that.
+### What a fresh run produces
 
-`make up` also starts the image + gold API (`api_spec.md`, <http://127.0.0.1:8080/api/v1/docs>) and the
+| `.env` | Detections used by gold and the API | R2 |
+|---|---|---|
+| R2 keys empty (default) | `fact_detection_fake` (`fake-0.1`, contract-shaped random counts); the API has no boxes, every valid photo is `not_processed` | nothing read or written; every `r2_*` step logs one line and is skipped |
+| key that can read the landing bucket and write the lake bucket | the model repo's latest delivery, after the gate | **`make pipeline` publishes silver, gold, bronze and images to the shared lake bucket**, overwriting files whose md5 differs |
+| read-only key | the model repo's latest delivery | the `r2_*` steps fail with 403 (nothing is overwritten) |
+
+Only the data owner should hold a key that can write the lake bucket. Re-running the scrapers fetches the sources
+again into new `fetched=` partitions, so a fresh run can differ slightly if a source changed its history.
+Set `REQUIRE_REAL_DETECTION=1` to stop instead of falling back to fake counts.
+
+`make up` also starts the image + gold API (<http://127.0.0.1:8080/api/v1/docs>) and the
 dashboard (<http://127.0.0.1:8501>). Without Docker: `make api` in one terminal, then `make frontend-venv`
 once and `make frontend` in another.
 
@@ -152,6 +169,8 @@ once and `make frontend` in another.
 | Run everything | `docker compose exec -T code sh scripts/run_pipeline.sh` | `make pipeline` |
 | New detections delivered | `docker compose exec -T code dagster job execute -m defs.definitions -j detection_update` | `make detection` |
 | Rebuild gold and publish only | `docker compose exec -T code dagster job execute -m defs.definitions -j gold_and_share` | |
+| Upload what is on disk to R2 | `docker compose exec -T code dagster job execute -m defs.definitions -j r2_upload` | `make r2-upload` |
+| Check the R2 key (lists buckets, one put/delete under `_smoke/`) | | `make r2-check` |
 | Status | `docker compose ps` | |
 | Logs | `docker compose logs -f --tail=100` | `make logs` |
 | Unit tests inside the image | `docker compose run --rm --no-deps code python -m pytest -q -p no:cacheprovider` | `make docker-test` |
@@ -167,16 +186,18 @@ Run everything in order with `make pipeline`, or from the UI (**Jobs**):
 | `core_silver` | course Drive download, image extraction, `dim_camera`, `fact_image` |
 | `open_meteo_days` | `open_meteo_raw`, one run per day (launch as a backfill over all partitions) |
 | `full_pipeline` | everything else: BOT + Longdo + PCD + BMA scrapers, silver, gold, publish, all checks |
-| `detection_update` | the model repo delivered: `detection_ingest` (checks the file), gold, publish gold |
-| `gold_and_share` | detections, gold and publish (silver + gold) from the current silver, no scraping |
+| `detection_update` | the model repo delivered: `detection_ingest` (the gate), `detection_box_ingest`, gold, publish silver + gold + bronze to R2 |
+| `gold_and_share` | same, plus `fact_detection_fake`, from the current silver; no scraping |
+| `r2_upload` | upload only: silver, gold, bronze, raw images and valid images to the lake bucket |
 
 `open_meteo_raw` has its own job because it is partitioned by day: each run needs a date and fetches one day,
 while the other assets have no date and run once for the whole dataset. Running them together would repeat the
 image checks for every day. It also needs `dim_camera` (camera coordinates), so it runs after `core_silver`.
 There are no schedules: the data window is fixed (25-31 Aug 2026), so re-running on a timer adds nothing.
 
-Four containers share one image: `code` (gRPC code location, where runs execute), `webserver`, `daemon`, `api`.
-`./data` is bind-mounted (read-only for `api`); Dagster run history lives in the `dagster_home` volume
+Five containers: `code` (gRPC code location, where runs execute), `webserver`, `daemon` and `api` share one image;
+`frontend` has its own (`frontend/Dockerfile`). Only 127.0.0.1 ports are published: 8000 Dagster, 8080 API,
+8501 dashboard. `./data` is bind-mounted (read-only for `api` and `frontend`); Dagster run history lives in the `dagster_home` volume
 (SQLite, no Postgres). `make down` stops it; `make docker-test` runs the tests inside the image.
 Python packages are pinned by `requirements.lock` (`make lock` refreshes it from `.venv`).
 
@@ -190,8 +211,8 @@ make test
 make dev                       # dagster dev, UI on http://127.0.0.1:8000 (stop Docker first: same port)
 ```
 
-Without Dagster, every step runs as a plain module: `make silver`, `make gold`, `make publish`, or e.g.
-`python -m src.dim_camera`.
+Without Dagster, every step runs as a plain module: `make silver`, `make gold`, `make boxes`, `make publish`
+(silver + gold + contract docs to R2), or e.g. `python -m src.dim_camera`.
 
 ## Layout
 
@@ -239,9 +260,16 @@ against `contracts/schemas.py`, upload them (plus the contract docs) to the lake
 repo only reads. `detection_ingest` pulls the counts, keeps a bronze copy, converts image file names to `image_id`,
 and writes silver `fact_detection` only if the file passes the contract, has no unknown ids or `fake-` versions, and
 lacks at most `DETECTION_MAX_MISSING_PCT` (0.5 %) of the valid images. A rejected file stops the run before gold,
-so nothing is published. `detection_box_ingest` does the same for the boxes (silver `fact_detection_box`, served by
-the API) and refuses a file whose boxes disagree with the counts. Until the first delivery `fact_detection_fake`
+so nothing is published. `detection_box_ingest` runs after it and builds silver `fact_detection_box` (served by the
+API) from `fact_detection_bbox.parquet`, checked against the counts the gate accepted: only that model version is
+kept, every image's boxes must match its counts, and the step fails rather than keep boxes that no longer match gold.
+`r2_lake_silver` waits for both, so R2 never mixes two model runs. Until the first delivery `fact_detection_fake`
 provides contract-shaped fake counts; `REQUIRE_REAL_DETECTION=1` forbids that. See `contracts/README.md`.
+
+The API (`api/app.py`; endpoints in `/api/v1/docs`, the fields the dashboard relies on in `tests/test_api.py`) reads local silver and gold and reloads them
+when a file changes; if a reload fails it keeps serving the previous data. Photo URLs are presigned R2 links (6 h),
+or `R2_PUBLIC_BASE_URL` when the bucket has a public domain; without R2 the API serves the JPEG itself.
+`API_KEY` (optional) makes every `/api/v1` call need the `X-API-Key` header.
 
 ## AI assistance
 
