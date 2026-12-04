@@ -371,9 +371,19 @@ def mart_traffic_validation_matched() -> dg.AssetCheckResult:
 
 @dg.asset_check(asset="gold_dim_camera")
 def gold_dim_camera_contract() -> dg.AssetCheckResult:
-    """Contract passes and matches silver dim_camera."""
+    """Contract passes, matches silver dim_camera plus the two source ids, and cameras with the same
+    pm25_source_id / temp_source_id have the same pm25 / temperature_c in every hour of mart_camera_hourly."""
     g = validate("dim_camera", _gold("dim_camera"))
-    return _result(g.equals(_read("dim_camera")), rows=len(g))
+    extra = ["pm25_source_id", "temp_source_id"]
+    same_as_silver = g.drop(columns=extra).equals(_read("dim_camera"))
+    h = _gold("mart_camera_hourly").merge(g[["camera_id", *extra]], on="camera_id")
+    mixed = {v: int((h.dropna(subset=[s]).groupby([s, "capture_hour"])[v].nunique() > 1).sum())
+             for s, v in (("pm25_source_id", "pm25"), ("temp_source_id", "temperature_c"))}
+    return _result(same_as_silver and set(extra) <= set(g.columns) and not any(mixed.values()),
+                   rows=len(g), pm25_sources=int(g.pm25_source_id.nunique()),
+                   cameras_without_pm25_source=int(g.pm25_source_id.isna().sum()),
+                   temp_sources=int(g.temp_source_id.nunique()),
+                   hours_with_mixed_values=dg.MetadataValue.json(mixed))
 
 
 # ---------------------------------------------------------------- R2 lake bucket

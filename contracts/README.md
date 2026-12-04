@@ -1,6 +1,6 @@
 # Contracts · ข้อตกลงข้อมูลที่แชร์ระหว่าง 3 repo
 
-**Contract version: 0.3.1** · ต้นฉบับอยู่ใน repo DE (`contracts/`) ส่วนสำเนาใน R2 (`contracts/`) มีไว้อ่านอย่างเดียว ห้ามแก้
+**Contract version: 0.4.0** · ต้นฉบับอยู่ใน repo DE (`contracts/`) ส่วนสำเนาใน R2 (`contracts/`) มีไว้อ่านอย่างเดียว ห้ามแก้
 
 | ไฟล์ | สำหรับ |
 |---|---|

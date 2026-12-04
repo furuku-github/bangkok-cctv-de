@@ -570,6 +570,12 @@ def test_gold_build_all_contract_and_conservation():
     i = m["mart_incident"]
     assert set(i.eid) == {7} and sorted(i.rel_hour) == list(range(-3, 4))
     assert i.set_index("rel_hour").loc[0, "n_images_valid"] == 2
+    g = m["dim_camera"].set_index("camera_id")                   # gold adds where pm25 / temperature come from
+    assert g.loc[1, "pm25_source_id"] == "S1" and pd.isna(g.loc[2, "pm25_source_id"])
+    assert (g.temp_source_id == "open-meteo:13.7500,100.5000").all()
+    assert m["dim_camera"].drop(columns=["pm25_source_id", "temp_source_id"]).equals(dim)
+    from contracts.schemas import validate
+    validate("dim_camera", dim)                                  # silver still passes without them
 
 
 def test_traffic_validation():

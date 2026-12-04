@@ -11,6 +11,13 @@ Contract version 0.3.0 · **ฉบับร่าง** ชื่อและค�
 `camera_id`, `location`, `location_detail`, `location_en`, `latitude`, `longitude`, `site_id`, `khet_th`, `khet_en`,
 `khwaeng_th`, `khwaeng_en`, `image_count` (**ไม่มี `ip_address`** เพราะตัดออกโดยตั้งใจ)
 
+มีเพิ่มจาก silver 2 คอลัมน์ บอกว่า `mart_camera_hourly` เอาค่ามาจากแหล่งไหน กล้องที่ id เท่ากันได้ค่าเท่ากันทุกชั่วโมง
+
+| column | type | null | ความหมาย |
+|---|---|---|---|
+| `pm25_source_id` | str | ✓ | `station_code` ของสถานี PCD ที่ใช้เป็น `pm25` (เช่น `1BKK1012`) · null = ไม่มีสถานีที่มีข้อมูลพอในระยะ `AIR_STATION_MAX_DIST_M` (ตอนนี้ 4 กล้อง: 529, 572, 1188, 1804) |
+| `temp_source_id` | str | | grid cell ของ Open-Meteo ที่ใช้เป็น `temperature_c` และ `precipitation_mm` รูปแบบ `open-meteo:<lat>,<lon>` (ทศนิยม 4 ตำแหน่ง) |
+
 ## `gold/mart_camera_hourly.parquet` (1 แถวต่อ กล้อง × ชั่วโมง)
 
 มีแถวเฉพาะชั่วโมงที่กล้องมีภาพ (ประมาณ 06:00–21:00 น. ช่วง 25–31 ส.ค.) ถ้าชั่วโมงไหนไม่มีภาพที่ valid เลย `n_images_valid = 0` และคอลัมน์ `avg_*` เป็น null

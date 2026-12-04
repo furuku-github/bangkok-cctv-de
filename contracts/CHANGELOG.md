@@ -3,6 +3,11 @@
 แก้ contract เมื่อไหร่ → ขยับ `CONTRACT_VERSION` ใน `schemas.py` + เพิ่มรายการที่นี่ + แจ้ง repo ที่ได้รับผลกระทบ
 (MAJOR = ลบหรือเปลี่ยนชื่อ/type คอลัมน์, MINOR = เพิ่มคอลัมน์หรือตาราง, PATCH = แก้เอกสาร)
 
+## 0.4.0 · 2026-12-05
+
+- `gold/dim_camera`: เพิ่ม `pm25_source_id` (str, null ได้ = ไม่มีสถานีในระยะ) และ `temp_source_id` (str) บอกแหล่งของ `pm25` และ `temperature_c` ใน `mart_camera_hourly` ใช้แทนการเดาโซนจากค่าที่ซ้ำกัน
+- `silver/dim_camera` ไม่เปลี่ยน (2 คอลัมน์นี้ไม่บังคับใน schema) · ใครมีสำเนา `schemas.py` ต้องเอาฉบับใหม่ เพราะ schema เป็น strict
+
 ## 0.3.1 · 2026-12-04
 
 - เลิกใช้โฟลเดอร์ Google Drive `CCTV_share` ข้อมูลที่แชร์อยู่บน Cloudflare R2 อย่างเดียว: DE เขียน `bma-cctv-lake` ส่วนเพื่อน DS เขียน `bma-cctv-landing/detection/` (ดู `README.md`)

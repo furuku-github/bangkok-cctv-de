@@ -21,7 +21,7 @@ from datetime import date
 import pandas as pd
 import pandera.pandas as pa
 
-CONTRACT_VERSION = "0.3.1"
+CONTRACT_VERSION = "0.4.0"
 TZ = "Asia/Bangkok"
 
 REJECT_REASONS = ["unparseable_name", "unknown_camera", "corrupt", "blank", "too_small", "duplicate"]
@@ -81,6 +81,9 @@ dim_camera = pa.DataFrameSchema(
         "khwaeng_code": col("str"),
         "admin_match": col("str", checks=[pa.Check.isin(["within", "nearest"])]),
         "admin_dist_m": col("float", checks=[GE0]),
+        # gold only (silver has no such columns): where mart_camera_hourly takes pm25 and temperature_c from
+        "pm25_source_id": col("str", nullable=True, required=False),   # PCD station_code; null = none in range
+        "temp_source_id": col("str", nullable=True, required=False),   # "open-meteo:<grid_lat>,<grid_lon>"
     },
     strict=True, ordered=False, name="dim_camera",
 )

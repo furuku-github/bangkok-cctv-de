@@ -58,6 +58,24 @@ def nearest_grid(dim_camera: pd.DataFrame, weather: pd.DataFrame) -> pd.DataFram
                          "grid_lon": g.grid_lon.to_numpy()})
 
 
+def grid_source_id(lat: float, lon: float) -> str:
+    return f"open-meteo:{lat:.4f},{lon:.4f}"
+
+
+def env_sources(dim_camera: pd.DataFrame, weather: pd.DataFrame, camera_station: pd.DataFrame) -> pd.DataFrame:
+    """camera_id -> the sources mart_camera_hourly uses: pm25_source_id (PCD station, null when none in range)
+    and temp_source_id (Open-Meteo grid cell). Same joins as build_camera_hourly, so cameras with one id share
+    one series."""
+    grid = nearest_grid(dim_camera, weather)
+    pm = dim_camera[["camera_id"]].merge(camera_station[["camera_id", "nearest_air_station_code"]],
+                                         on="camera_id", how="left")
+    return pd.DataFrame({
+        "camera_id": grid.camera_id.to_numpy(),
+        "pm25_source_id": pm.nearest_air_station_code.astype(object).where(pm.nearest_air_station_code.notna(),
+                                                                           None).to_numpy(),
+        "temp_source_id": [grid_source_id(a, b) for a, b in zip(grid.grid_lat, grid.grid_lon)]})
+
+
 def camera_incident_pairs(dim_camera: pd.DataFrame, incident: pd.DataFrame,
                           radius_m: float = INCIDENT_RADIUS_M) -> pd.DataFrame:
     """Every (camera, incident) within radius_m, with distance_m."""
@@ -304,7 +322,8 @@ def build_all(dim_camera, fact_image, detection, weather, incident, holiday, air
     hourly = build_camera_hourly(dim_camera, fact_image, detection, weather, incident, holiday, air_hourly,
                                  camera_station)
     marts = {
-        "dim_camera": dim_camera,
+        "dim_camera": dim_camera.merge(env_sources(dim_camera, weather, camera_station), on="camera_id",
+                                       how="left", validate="one_to_one"),
         "mart_camera_hourly": hourly,
         "mart_district_daily": build_district_daily(hourly, dim_camera, weather, incident, holiday, air_hourly,
                                                     camera_station),
