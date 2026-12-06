@@ -45,7 +45,8 @@ flowchart LR
     ML -- "counts + boxes" --> DT
     DT -- "pull (as received)" --> BR
     GD -- publish --> GS
-    SS & GS -- "silver + gold (API_DATA_SOURCE=auto)" --> API
+    SS -- "silver + gold<br/>(API_DATA_SOURCE=auto)" --> API
+    GS --> API
     SV & GD -. "without R2 keys" .-> API
     API --> FE
     SS -. "photos (presigned URL, loaded by the browser)" .-> FE
@@ -67,7 +68,7 @@ flowchart LR
 
     course_drive_raw:::bronze --> cctv_info:::bronze
     course_drive_raw --> cctv_images:::bronze
-    admin_boundary:::ext --> dim_camera:::silver
+    admin_boundary:::bronze --> dim_camera:::silver
     cctv_info --> dim_camera
     cctv_images --> fact_image:::silver
     dim_camera --> fact_image
@@ -134,16 +135,12 @@ cd bangkok-cctv-de
 #    written to R2 (see "What a fresh run produces" below)
 cp .env.example .env
 
-# 3. Bangkok district boundaries (11 MB)
-mkdir -p data/raw/reference
-curl -L -o data/raw/reference/subdistricts.geojson \
-  https://raw.githubusercontent.com/chingchai/OpenGISData-Thailand/master/subdistricts.geojson
-
-# 4. build the images and start the containers (Dagster, API, dashboard)
+# 3. build the images and start the containers (Dagster, API, dashboard)
 docker compose up -d --build
 docker compose ps                  # wait until `code` is healthy
 
-# 5. run the whole pipeline (the first run also downloads 1.6 GB of images)
+# 4. run the whole pipeline (the first run also downloads the 1.6 GB image zip and the 11 MB district
+#    boundaries, pinned to one commit of chingchai/OpenGISData-Thailand and md5-checked)
 docker compose exec -T code sh scripts/run_pipeline.sh      # same as: make pipeline
 ```
 
@@ -185,7 +182,7 @@ Run everything in order with `make pipeline`, or from the UI (**Jobs**):
 
 | Job | What it runs |
 |---|---|
-| `core_silver` | course Drive download, image extraction, `dim_camera`, `fact_image` |
+| `core_silver` | district boundaries + course Drive download, image extraction, `dim_camera`, `fact_image` |
 | `open_meteo_days` | `open_meteo_raw`, one run per day (launch as a backfill over all partitions) |
 | `full_pipeline` | everything else: BOT + Longdo + PCD + BMA scrapers, silver, gold, publish, all checks |
 | `detection_update` | the model repo delivered: `detection_ingest` (the gate), `detection_box_ingest`, gold, publish silver + gold + bronze to R2 |
@@ -223,7 +220,7 @@ Without Dagster, every step runs as a plain module: `make silver`, `make gold`, 
 | `src/` | pure functions, one module per silver table (`dim_camera`, `image_metadata` -> `fact_image`, `weather`, `holiday`, `incident`, `air`, `traffic`, `detection`, `detection_box`), `lake_r2` (publish), `serving` (API lookups) |
 | `api/` | FastAPI app (thin layer over `src/serving.py`) |
 | `frontend/` | Streamlit dashboard (`app.py`, `dashboard/views/`), own `requirements.txt` and `Dockerfile`; reads gold and photos from the API |
-| `scrapers/` | one file per source: fetch -> write-once bronze (`course_dataset`, `open_meteo`, `bot_holiday`, `longdo`, `pcd_air`, `bma_traffic`) |
+| `scrapers/` | one file per source: fetch -> write-once bronze (`admin_boundary`, `course_dataset`, `open_meteo`, `bot_holiday`, `longdo`, `pcd_air`, `bma_traffic`) |
 | `defs/` | Dagster assets (thin wrappers), asset checks, `definitions.py` |
 | `contracts/` | shared table contracts (pandera `schemas.py` + docs for the model repo and the dashboard) |
 | `tests/` | `pytest` unit tests on synthetic data |

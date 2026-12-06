@@ -68,6 +68,7 @@ def test_box_ingest_rejects(change):
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("API_DATA_SOURCE", "local")
     for k in ("R2_ENDPOINT", "R2_PUBLIC_BASE_URL", "API_KEY", "DETECTION_MODEL_VERSION"):
         monkeypatch.delenv(k, raising=False)
     img = _fact_image()
@@ -212,6 +213,7 @@ def test_store_keeps_old_data_when_reload_fails(client, monkeypatch):
 def test_store_first_load_failure_raises(tmp_path, monkeypatch):
     from src import serving
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("API_DATA_SOURCE", "local")                     # R2 keys in the env must not matter
     with pytest.raises(Exception):
         serving.Store(check_every_s=0).get()                            # no fact_image: nothing to serve
 

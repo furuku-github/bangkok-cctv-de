@@ -39,7 +39,8 @@ flowchart LR
     ML -- "counts + boxes" --> DT
     DT -- "pull (as received)" --> BR
     GD -- publish --> GS
-    SS & GS -- "silver + gold (API_DATA_SOURCE=auto)" --> API
+    SS -- "silver + gold<br/>(API_DATA_SOURCE=auto)" --> API
+    GS --> API
     SV & GD -. "without R2 keys" .-> API
     API --> FE
     SS -. "photos (presigned URL, loaded by the browser)" .-> FE
@@ -57,7 +58,7 @@ flowchart LR
 
     course_drive_raw:::bronze --> cctv_info:::bronze
     course_drive_raw --> cctv_images:::bronze
-    admin_boundary:::ext --> dim_camera:::silver
+    admin_boundary:::bronze --> dim_camera:::silver
     cctv_info --> dim_camera
     cctv_images --> fact_image:::silver
     dim_camera --> fact_image

@@ -739,3 +739,32 @@ def test_gold_sums_match_averages_check():
     assert not _sums_match_avgs(h.assign(sum_total_vehicles=pd.array([118, 0, 50, None], dtype="Int64")))
     assert not _sums_match_avgs(h.assign(sum_total_vehicles=pd.array([117, 0, 70, None], dtype="Int64")))  # 7 > 6
     assert not _sums_match_avgs(h.assign(sum_total_vehicles=pd.array([117, 0, 50, 0], dtype="Int64")))     # null lost
+
+
+def test_admin_boundary_download_is_pinned_and_write_once(tmp_path):
+    import hashlib
+    from scrapers import admin_boundary as ab
+    good = b'{"type":"FeatureCollection","features":[]}'
+    dest = tmp_path / "reference" / "subdistricts.geojson"
+    calls = []
+    orig = ab.MD5
+    try:
+        ab.MD5 = hashlib.md5(good).hexdigest()
+        with pytest.raises(ab.BoundaryMismatch):
+            ab.download(dest, fetch=lambda url: b"changed upstream")
+        assert not dest.exists()
+        got = ab.download(dest, fetch=lambda url: calls.append(url) or good)
+        assert got["downloaded"] and dest.read_bytes() == good and ab.COMMIT in calls[0]
+        again = ab.download(dest, fetch=lambda url: pytest.fail("must not download again"))
+        assert again == {"path": dest, "downloaded": False, "md5_ok": True}
+    finally:
+        ab.MD5 = orig
+
+
+def test_admin_boundary_runs_in_core_silver():
+    import dagster as dg
+    from defs.definitions import defs
+    node = defs.get_repository_def().asset_graph.get(dg.AssetKey("admin_boundary"))
+    assert node.is_executable
+    job = defs.get_job_def("core_silver")
+    assert dg.AssetKey("admin_boundary") in job.asset_layer.executable_asset_keys

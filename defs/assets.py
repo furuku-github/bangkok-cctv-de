@@ -7,6 +7,7 @@ import pandas as pd
 
 from scrapers import bma_traffic as bma_scraper
 from scrapers import bot_holiday as bot_scraper
+from scrapers import admin_boundary as scraper_admin_boundary
 from scrapers import course_dataset
 from scrapers import longdo as longdo_scraper
 from scrapers import open_meteo as open_meteo_scraper
@@ -15,16 +16,13 @@ from src import air, config, detection, detection_box, dim_camera as dim_camera_
 from src import fake_detection, gold, image_metadata, incident as incident_mod, lake_r2, traffic, weather
 
 # ---------------------------------------------------------------- external (given, read-only) inputs
-admin_boundary = dg.AssetSpec("admin_boundary", group_name="bronze_reference",
-                              description="Subdistrict polygons (chingchai/OpenGISData-Thailand), "
-                                          "$DATA_DIR/raw/reference/subdistricts.geojson")
 fact_detection = dg.AssetSpec("fact_detection", group_name="r2",
                               description="Written by the model repo to $R2_LANDING_BUCKET/detection/: "
                                           "fact_detection.parquet + fact_detection_bbox.parquet "
                                           "(contract: contracts/fact_detection.md)",
                               deps=["r2_lake_silver"])
 
-EXTERNAL = [admin_boundary, fact_detection]
+EXTERNAL = [fact_detection]
 
 
 def _meta(df: pd.DataFrame, path) -> dict:
@@ -58,8 +56,21 @@ def cctv_images() -> dg.MaterializeResult:
     return dg.MaterializeResult(metadata={**stats, "dir": dg.MetadataValue.path(str(config.images_dir()))})
 
 
+@dg.asset(group_name="bronze_reference", kinds={"geojson"},
+          description="Subdistrict polygons (chingchai/OpenGISData-Thailand, pinned commit, md5-checked) -> "
+                      "$DATA_DIR/raw/reference/subdistricts.geojson; skipped when already there")
+def admin_boundary(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    got = scraper_admin_boundary.download()
+    if not got["md5_ok"]:
+        context.log.warning(f"{got['path']} is not the pinned version ({scraper_admin_boundary.MD5}); "
+                            "results may differ from the published ones")
+    return dg.MaterializeResult(metadata={"path": dg.MetadataValue.path(str(got["path"])),
+                                          "downloaded": got["downloaded"], "md5_ok": got["md5_ok"],
+                                          "source": scraper_admin_boundary.URL})
+
+
 # ---------------------------------------------------------------- silver: core
-@dg.asset(group_name="silver", deps=["cctv_info", admin_boundary], kinds={"pandas", "parquet"})
+@dg.asset(group_name="silver", deps=["cctv_info", "admin_boundary"], kinds={"pandas", "parquet"})
 def dim_camera() -> dg.MaterializeResult:
     df = dim_camera_mod.run()
     return dg.MaterializeResult(metadata={**_meta(df, config.silver_path("dim_camera")),
@@ -198,7 +209,7 @@ def holiday() -> dg.MaterializeResult:
     return dg.MaterializeResult(metadata=_meta(df, config.silver_path("holiday")))
 
 
-@dg.asset(group_name="silver", deps=["longdo_raw", admin_boundary], kinds={"pandas", "parquet"})
+@dg.asset(group_name="silver", deps=["longdo_raw", "admin_boundary"], kinds={"pandas", "parquet"})
 def incident() -> dg.MaterializeResult:
     df = incident_mod.run()
     return dg.MaterializeResult(metadata={**_meta(df, config.silver_path("incident")),
@@ -212,7 +223,7 @@ def air_hourly() -> dg.MaterializeResult:
     return dg.MaterializeResult(metadata=_meta(df, config.silver_path("air_hourly")))
 
 
-@dg.asset(group_name="silver", deps=["pcd_air_raw", "air_hourly", "weather_hourly", admin_boundary],
+@dg.asset(group_name="silver", deps=["pcd_air_raw", "air_hourly", "weather_hourly", "admin_boundary"],
           kinds={"pandas", "parquet"})
 def air_station() -> dg.MaterializeResult:
     df = air.run_station()
@@ -262,7 +273,7 @@ def r2_lake_gold(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
 
 @dg.asset(group_name="r2", kinds={"s3"},
           deps=["course_drive_raw", "cctv_info", "open_meteo_raw", "bot_holiday_raw", "longdo_raw", "pcd_air_raw",
-                "bma_traffic_raw", "detection_ingest", "detection_box_ingest", admin_boundary],
+                "bma_traffic_raw", "detection_ingest", "detection_box_ingest", "admin_boundary"],
           description="Back up data/raw/ to $R2_LAKE_BUCKET/bronze (no images, no zip); write-once, "
                       "files already there are not uploaded again")
 def r2_bronze(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
@@ -282,7 +293,7 @@ def r2_images_bronze(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
 def r2_images_silver(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
     return _r2_result(context, lake_r2.publish_silver_images())
 
-ASSETS = [course_drive_raw, cctv_info, cctv_images, dim_camera, fact_image, fact_detection_fake,
+ASSETS = [admin_boundary, course_drive_raw, cctv_info, cctv_images, dim_camera, fact_image, fact_detection_fake,
           detection_ingest, detection_box_ingest,
           open_meteo_raw, bot_holiday_raw, longdo_raw, pcd_air_raw, bma_traffic_raw, weather_hourly, holiday, incident, air_hourly,
           air_station, camera_air_station, traffic_survey, gold_marts,

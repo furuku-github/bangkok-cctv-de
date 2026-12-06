@@ -47,8 +47,8 @@ docker-test:    ## run the test suite inside the image
 lock:           ## refresh requirements.lock (pins used by the Docker image) from the dev venv
 	.venv/bin/pip freeze --exclude-editable > requirements.lock
 
-ingest:         ## course Drive folder -> data/raw/course + data/raw/images + reference csv
-	set -a && . ./.env && set +a && $(PY) -m scrapers.course_dataset
+ingest:         ## subdistrict boundaries + course Drive folder -> data/raw/reference, data/raw/course, data/raw/images
+	set -a && . ./.env && set +a && $(PY) -m scrapers.admin_boundary && $(PY) -m scrapers.course_dataset
 
 dim_camera: ingest
 	set -a && . ./.env && set +a && $(PY) -m src.dim_camera

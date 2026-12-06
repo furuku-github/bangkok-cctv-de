@@ -5,7 +5,7 @@ Jobs
                   scrapers (BOT, Longdo) -> gold -> publish. Those runs need a date and fetch
                   one day each, the other assets run once, so on a fresh machine run `open_meteo_raw` for every
                   day first (UI: asset -> Materialize -> all partitions; CLI: `make pipeline` does it all).
-- core_silver     course download -> dim_camera -> fact_image
+- core_silver     boundary + course download -> dim_camera -> fact_image
 - gold_and_share  pull detections, gold marts from current silver, publish silver + gold to R2
 - detection_update the model repo delivered: detection_ingest (gate) + detection_box_ingest (boxes for the
                   image API) -> gold -> publish silver (new detections, contracts) + gold + bronze to R2
@@ -21,7 +21,8 @@ from defs.checks import CHECKS
 
 core_job = dg.define_asset_job(
     "core_silver",
-    selection=dg.AssetSelection.assets("course_drive_raw", "cctv_info", "cctv_images", "dim_camera", "fact_image"),
+    selection=dg.AssetSelection.assets("admin_boundary", "course_drive_raw", "cctv_info", "cctv_images", "dim_camera",
+                                       "fact_image"),
 )
 
 gold_share_job = dg.define_asset_job(
